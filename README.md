@@ -80,6 +80,7 @@ PC 안에서 돌아서 요금이 없고 데이터가 밖으로 나가지 않습�
 | `ai.py` | 무료 로컬 AI(Ollama) 연결: Decline 원인 설명, 상품 페이지 판별·버튼 도우미(결제 화면 제외), New Task 정보 채우기 |
 | `updater.py` | 깃허브 저장소에서 새 버전 확인·적용 (사용자 데이터 보존, `_backup`에 이전 버전) |
 | `VERSION`, `CHANGELOG.md` | 버전 번호(업데이트 기준), 바뀐 내용 |
+| `내크롬_연결모드.bat` | 치또치가 붙을 수 있는 크롬 켜기 (디버깅 포트 127.0.0.1:9222, 전용 프로필) |
 | `ui.py` | 화면 (아이콘 메뉴 Tasks·Account·Setting, Create/Edit Task·Add Group 창) |
 | `engine.py` | 계정 창(화면 밖/화면) 관리, 로그인 상태 추적, Task 시작·정지·로그 저장, 네이버 로그인 쿠키 저장·연결 |
 | `taskrun.py` | Task 하나의 단계 진행 (로그인 → 감시 → Add to cart → Processing order → Complete/Decline), 발매 알림 |

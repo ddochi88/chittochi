@@ -110,6 +110,7 @@ KEYPAD_FIND_JS = r"""() => {
 NAVER_LOGIN_URL = "https://nid.naver.com/nidlogin.login?url=https%3A%2F%2Fpay.naver.com%2F"
 NAVER_AUTH_COOKIE = "NID_AUT"
 HEADLESS, OFFSCREEN_MODE, VISIBLE = "headless", "offscreen", "visible"
+MY_CHROME_CDP = "http://127.0.0.1:9222"  # 연결 모드: 내크롬_연결모드.bat 으로 켠 크롬의 디버깅 주소 (이 PC 안에서만)
 DEFAULT_CLEAN_HOURS = 24  # 창 데이터(캐시·쿠키)를 지우는 기본 주기
 
 
@@ -445,6 +446,10 @@ class Engine:
         self.tasks: dict[str, asyncio.Task] = {}  # Task id → 실행 중인 작업
         self.busy: dict[tuple[str, str], str] = {}  # (사이트, 아이디) → 그 계정 창을 쓰는 Task id
         self.naver_file = self.profiles / "naver_cookies.json"  # 네이버페이용 네이버 로그인 쿠키
+        # '내 크롬': 화면에 보이는 크롬 창 하나 (profiles/my_chrome). 여기서 한 번 로그인하면 계속 유지되고,
+        # '내 크롬에서 실행'을 켠 Task는 이 창에 새 탭을 열어 진행합니다. 캐시·쿠키 정리를 하지 않습니다.
+        self.my_window = Window("내 크롬", self.profiles / "my_chrome", None, log,
+                                extensions=lambda: self.extensions, extra_settings=self.extension_extra)
         self.naver_window = Window("네이버", self.profiles / "naver", None, log, on_page=self.naver_tracker,
                                    on_close=lambda _w: self.emit("naver", self.naver_state()),
                                    extensions=lambda: self.extensions, extra_settings=self.extension_extra)
@@ -655,6 +660,50 @@ class Engine:
         await page.bring_to_front()
         self.log("네이버 로그인 창을 열었습니다. 로그인한 뒤 창을 닫아도 됩니다.")
 
+    async def attached_chrome(self):
+        """디버깅 포트(127.0.0.1:9222)를 켜고 실행 중인 크롬이 있으면 그 크롬의 창(context)에 연결합니다. 없으면 None.
+
+        크롬 136부터는 보안 때문에 '기본 프로필'로 켠 크롬은 디버깅 포트가 열리지 않습니다.
+        그래서 내크롬_연결모드.bat 처럼 --user-data-dir(따로 쓰는 프로필)과 함께 켠 크롬만 연결됩니다.
+        포트는 이 PC 안(127.0.0.1)에서만 열립니다."""
+        browser = getattr(self, "attached_browser", None)
+        if browser is not None and browser.is_connected() and browser.contexts:
+            return browser.contexts[0]
+        try:
+            browser = await (await self.driver()).chromium.connect_over_cdp(MY_CHROME_CDP, timeout=1500)
+        except Exception:
+            self.attached_browser = None
+            return None
+        self.attached_browser = browser
+        return browser.contexts[0] if browser.contexts else await browser.new_context()
+
+    async def my_context(self):
+        """'내 크롬'의 창: 실행 중인 크롬(연결 모드)이 있으면 그것, 없으면 치또치가 띄우는 내 크롬 창. (context, 연결 모드인지)"""
+        context = await self.attached_chrome()
+        if context is not None:
+            return context, True
+        return await self.my_window.open(await self.driver(), VISIBLE), False
+
+    async def show_page(self, page, attached: bool):
+        """연결 모드면 창 크기는 건드리지 않고 앞으로만 가져옵니다."""
+        if attached:
+            try:
+                await page.bring_to_front()
+            except Exception:
+                pass
+        else:
+            await self.my_window.present(page)
+
+    async def open_my_chrome(self):
+        """'내 크롬'을 화면에 엽니다. 여기서 쇼핑몰에 직접 로그인해 두면 '내 크롬에서 실행' Task가 그대로 씁니다."""
+        context, attached = await self.my_context()
+        page = context.pages[0] if context.pages else await context.new_page()
+        await self.show_page(page, attached)
+        if attached:
+            self.log("실행 중인 크롬(연결 모드)에 연결했습니다. '내 크롬에서 실행' Task는 이 크롬에 새 탭을 엽니다.")
+        else:
+            self.log("내 크롬 창을 열었습니다. 쇼핑몰에 로그인해 두면 '내 크롬에서 실행' Task가 그 로그인을 씁니다.")
+
     async def naver_logout(self):
         await self.naver_window.close()
         self.naver_file.unlink(missing_ok=True)
@@ -670,6 +719,8 @@ class Engine:
     async def start_task(self, task: dict, site: dict, proxy: dict | None = None):
         """Task 하나를 시작합니다. task: 상품 정보 + 'site' 키 / proxy: 이 Task의 프록시 (없으면 local)"""
         task_id, key = task["id"], (task["site"], task.get("account", ""))
+        if task.get("my_chrome"):  # 내 크롬은 창(로그인)이 하나라 같은 스토어 Task는 한 번에 하나만
+            key = (task["site"], "@my_chrome")
         if self.running(task_id):
             return
         account = next((a for a in self.accounts.get(task["site"], []) if a["id"] == task.get("account")), None)
@@ -677,7 +728,8 @@ class Engine:
         if account is None:
             reason = "계정을 찾을 수 없습니다 — Task를 수정해 계정을 골라 주세요"
         elif key in self.busy:
-            reason = "같은 계정을 쓰는 다른 Task가 실행 중입니다"
+            reason = ("내 크롬에서 같은 스토어 Task가 이미 실행 중입니다" if task.get("my_chrome")
+                      else "같은 계정을 쓰는 다른 Task가 실행 중입니다")
         if reason:
             self.emit("task", (task_id, "decline", reason))
             self.emit("task_end", (task_id, ""))
@@ -687,9 +739,21 @@ class Engine:
 
     async def run_task(self, task: dict, site: dict, account: dict, proxy: dict | None = None):
         task_id, site_key = task["id"], task["site"]
-        window = self.account_window(site_key, account)
+        mine = bool(task.get("my_chrome"))
+        window = self.my_window if mine else self.account_window(site_key, account)
+        busy_key = (site_key, "@my_chrome") if mine else (site_key, account["id"])
+        pages, mode = [], []
+
+        async def show_mine(page):
+            await self.show_page(page, bool(mode and mode[0]))
 
         async def open_page():
+            if mine:  # 화면에 보이는 내 크롬(또는 연결 모드 크롬)에 새 탭으로 (프록시·정리 없음)
+                context, attached = await self.my_context()
+                mode.append(attached)
+                page = await context.new_page()
+                pages.append(page)
+                return page
             context = await window.open(await self.driver(), OFFSCREEN_MODE, proxy)
             await self.maybe_clean(window)  # 정리 주기가 지났으면 캐시·쿠키를 먼저 지웁니다
             cookies = self.naver_cookies()
@@ -711,11 +775,15 @@ class Engine:
             self.emit("task", (task_id, stage, note))
 
         runner = TaskRunner(
-            task, site, account, open_page=open_page, reveal=window.reveal, show=window.present,
+            task, site, account, open_page=open_page,
+            reveal=show_mine if mine else window.reveal, show=show_mine if mine else window.present,
             checker=self.module(site_key), notifier=self.notifier, on_stage=on_stage,
             on_found=lambda: self.emit("bell", None), on_complete=complete,
         )
-        runner.say(f"프록시: {px.mask(proxy)}{' (네이버는 local)' if proxy else ''}")
+        if mine:
+            runner.say("내 크롬 창에서 실행합니다 (프록시 없음)")
+        else:
+            runner.say(f"프록시: {px.mask(proxy)}{' (네이버는 local)' if proxy else ''}")
         try:
             await runner.run()
         except asyncio.CancelledError:
@@ -728,9 +796,17 @@ class Engine:
                 self.background = getattr(self, "background", set())
                 self.background.add(job)  # 끝나기 전에 사라지지 않게 잡아 둡니다
                 job.add_done_callback(self.background.discard)
-            if window.offscreen:  # 화면에 띄운 창(키패드)은 사용자가 닫게 둡니다
+            if mine:
+                # 내 크롬 창은 닫지 않습니다. 결제까지 가지 못한 탭만 닫고, 결제 화면 탭은 사용자가 닫게 둡니다.
+                if runner.result != "complete" and not any("■ Processing order" in line for line in runner.lines):
+                    for page in pages:
+                        try:
+                            await page.close()
+                        except Exception:
+                            pass
+            elif window.offscreen:  # 화면에 띄운 창(키패드)은 사용자가 닫게 둡니다
                 await window.close()
-            self.busy.pop((site_key, account["id"]), None)
+            self.busy.pop(busy_key, None)
             self.tasks.pop(task_id, None)
             self.emit("task_end", (task_id, str(path)))
 

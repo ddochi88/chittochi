@@ -125,3 +125,29 @@ def test_task_log_is_saved_when_task_ends(tmp_path):
 
 def test_safe_name_keeps_korean():
     assert safe_name("플레이 5 / 2TB") == "플레이_5_2TB"
+
+
+async def test_my_chrome_runs_one_task_per_store(tmp_path):
+    """내 크롬은 로그인 창이 하나라 같은 스토어 Task는 계정이 달라도 한 번에 하나만 돕니다."""
+    engine, _, events = make_engine(tmp_path, [{"id": "a", "password": "p"}, {"id": "b", "password": "p"}])
+    engine.busy[("playshop", "@my_chrome")] = "t1"
+    await engine.start_task({"id": "t2", "site": "playshop", "url": URL, "name": "x", "account": "b",
+                             "my_chrome": True}, {})
+    assert ("task", ("t2", "decline", "내 크롬에서 같은 스토어 Task가 이미 실행 중입니다")) in events
+    assert engine.my_window.profile == tmp_path / "profiles" / "my_chrome"
+
+
+async def test_attached_chrome_is_none_without_debug_port(tmp_path):
+    engine, *_ = make_engine(tmp_path)
+
+    class NoChrome:
+        class chromium:
+            @staticmethod
+            async def connect_over_cdp(url, timeout=0):
+                raise ConnectionError(url)
+
+    async def driver():
+        return NoChrome
+
+    engine.driver = driver
+    assert await engine.attached_chrome() is None  # 연결 모드 크롬이 없으면 치또치가 띄우는 창을 씀

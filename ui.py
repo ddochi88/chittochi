@@ -610,6 +610,8 @@ class App:
         self.stats_button = ttk.Button(bar, text="📈  Show Stats", command=self.toggle_stats)
         self.stats_button.pack(side="left")
         ttk.Button(bar, text="▤  Task 로그", command=self.open_task_logs).pack(side="left", padx=(8, 0))
+        ttk.Button(bar, text="🔗  내 크롬 열기", command=lambda: self.engine.run(self.engine.open_my_chrome())).pack(
+            side="left", padx=(8, 0))
         search = tk.Frame(bar, bg=C["field"], highlightthickness=1, highlightbackground=C["line"],
                           highlightcolor=C["accent"])
         search.pack(side="left", padx=(8, 0))
@@ -785,6 +787,8 @@ class App:
         link = unquote(product["url"]).replace("https://", "")
         if product.get("size"):
             link = f"[{product['size']}] {link}"
+        if product.get("my_chrome"):
+            link = f"[내 크롬] {link}"
         if product.get("max_price"):
             link = f"[≤{int(product['max_price']):,}원] {link}"
         return (CHECKED if checked else UNCHECKED, cfg.site_title(site), link, proxy,
@@ -1009,6 +1013,11 @@ class App:
                                     hint="비워두면 시작하자마자 감시합니다. 지정하면 그 시각(분 단위)에 바로 확인합니다."),
                               "2026-12-01 10:00")
         release_holder.append(release)
+        my_chrome = tk.BooleanVar(value=False)
+        ttk.Checkbutton(side, text="내 크롬 창에서 실행", variable=my_chrome).pack(anchor="w", pady=(16, 0))
+        label(side, "'🔗 내 크롬 열기'로 연 크롬 창(화면에 보임)에 새 탭을 열어 진행합니다. 그 창에서 한 번 로그인해 두면 "
+                    "그대로 씁니다. 프록시는 쓰지 않고, 같은 스토어는 한 번에 Task 하나만 돌아갑니다.",
+              "faint", wraplength=scale(250)).pack(fill="x", pady=(6, 0))
         stock_button = ttk.Button(inner, text="📦  재고 보기 (옵션별 남은 개수)",
                                   command=lambda: self.show_stock(win, keys[store.get()], url, size))
         stock_holder.append(stock_button)
@@ -1046,6 +1055,7 @@ class App:
             group.set(product.get("group") or NO_GROUP)
             proxy.set(next((k for k, v in proxy_ids.items() if v and v == product.get("proxy")), LOCAL))
             set_field(release, product.get("release_at", ""))
+            my_chrome.set(bool(product.get("my_chrome")))
         else:
             store.set(titles[0])
             store_changed()
@@ -1100,7 +1110,8 @@ class App:
                 for key, value in (("group", group.get() if group.get() != NO_GROUP else ""),
                                    ("size", field_value(size)), ("max_price", int(limit) if limit else ""),
                                    ("proxy", proxy_ids.get(proxy.get()) or ""),
-                                   ("release_at", rel.format_release(when) if when else "")):
+                                   ("release_at", rel.format_release(when) if when else ""),
+                                   ("my_chrome", True if my_chrome.get() else "")):
                     if value:
                         product[key] = value
                     else:
