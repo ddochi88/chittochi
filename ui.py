@@ -33,6 +33,7 @@ from notify import Notifier, is_discord_webhook
 from sound import fanfare, ring
 import sysinfo
 import updater
+import ai
 
 BASE = Path(__file__).parent
 CONFIG = BASE / "config.json"
@@ -355,6 +356,7 @@ class App:
         self.engine.run(self.engine.set_accounts(self.accounts))
         self.engine.run(self.engine.set_extensions(self.config["extensions"]))
         self.engine.set_clean_interval(self.config["clean_interval_hours"])
+        ai.configure(self.config["ai"])
         secrets = cfg.load_secrets(BASE)
         self.engine.set_extension_auth(secrets["extension_license"], secrets["npay_pin"])
         self.notifier.configure(secrets["monitor_webhook"], secrets["purchase_webhook"])
@@ -923,6 +925,7 @@ class App:
                            "사이즈가 없는 상품이면 비워 두세요")
         name = placeholder(field(inner, "상품 이름", lambda p: ttk.Entry(p), top=16), "비우면 링크에서 자동으로 만듭니다")
         payment = field(inner, "결제수단", lambda p: ttk.Combobox(p, state="readonly"), top=16)
+        release_holder = []  # 발매 예정 칸은 오른쪽에서 만들어지므로 나중에 넣습니다
         account = field(inner, "계정", lambda p: ttk.Combobox(p, state="readonly"), required=True, top=16,
                         hint="계정 하나 = Chrome 창 하나 = Task 하나. 이 계정 창에서 로그인부터 결제까지 진행합니다.")
         account_ids = {}  # 목록에 보이는 글자 → 아이디
@@ -955,6 +958,11 @@ class App:
         release = placeholder(field(side, "발매 예정 (선택)", lambda p: ttk.Entry(p), top=16,
                                     hint="비워두면 시작하자마자 감시합니다. 지정하면 그 시각(분 단위)에 바로 확인합니다."),
                               "2026-12-01 10:00")
+        release_holder.append(release)
+        if ai.on("extract"):
+            ttk.Button(inner, text="✦  AI로 이름·발매 시각·사이즈 채우기",
+                       command=lambda: self.ai_fill(win, url, size, name, release_holder[0])).pack(
+                anchor="w", pady=(14, 0))
         count = tk.IntVar(value=1)  # 태스크 수량 (새로 만들 때만)
         if not editing:
             label(side, "태스크 수량", "muted").pack(anchor="w", pady=(16, 6))
@@ -1519,6 +1527,135 @@ class App:
         ttk.Button(bottom, text="저장", style="Accent.TButton", command=self.save_update_settings).pack(
             side="right", padx=(0, 8))
 
+        # 무료 로컬 AI (Ollama)
+        frame, right, inner = card(left_col, "AI 연결 (무료 · Ollama)", "PC 안에서 도는 무료 AI — 요금 없음, 데이터가 밖으로 나가지 않음")
+        frame.pack(fill="x", pady=(12, 0))
+        settings = ai.configure(self.config["ai"])
+        self.ai_vars = {key: tk.BooleanVar(value=settings[key]) for key in ("enabled", "explain", "assist", "extract")}
+        ttk.Checkbutton(right, text="사용", variable=self.ai_vars["enabled"]).pack(side="right")
+        wrapping(label(inner, "설치: ollama.com에서 Ollama 설치 → 명령 프롬프트에서  ollama pull qwen3:4b  (약 2.5GB, 한 번만). "
+                              "Ollama가 꺼져 있으면 AI 기능은 조용히 건너뜁니다.", "muted")).pack(fill="x")
+        self.ai_fields = {}
+        for key, title in (("url", "주소"), ("model", "모델")):
+            row = tk.Frame(inner, bg=C["card"])
+            row.pack(fill="x", pady=(8, 0))
+            label(row, title, "body", font=(FONT, 10, "bold"), width=6).pack(side="left")
+            widget = ttk.Combobox(row) if key == "model" else ttk.Entry(row)
+            widget.insert(0, settings[key])
+            widget.pack(side="left", fill="x", expand=True)
+            self.ai_fields[key] = widget
+        for key, text in (("explain", "① Decline이 나면 원인·해결 방법을 요약해 디스코드로"),
+                          ("assist", "② 상품 페이지에서 판별·버튼 찾기가 막히면 AI가 대신 (결제 화면 제외)"),
+                          ("extract", "③ New Task에서 상품 이름·발매 시각·사이즈 채우기")):
+            ttk.Checkbutton(inner, text=text, variable=self.ai_vars[key]).pack(anchor="w", pady=(6, 0))
+        bottom = tk.Frame(inner, bg=C["card"])
+        bottom.pack(fill="x", pady=(10, 0))
+        self.ai_note = label(bottom, "", "muted")
+        self.ai_note.pack(side="left", fill="x", expand=True)
+        ttk.Button(bottom, text="연결 테스트", command=self.test_ai).pack(side="right")
+        ttk.Button(bottom, text="저장", style="Accent.TButton", command=self.save_ai).pack(side="right", padx=(0, 8))
+
+    # ── AI (Ollama) ─────────────────────────────────────────────
+
+    def save_ai(self):
+        values = {key: var.get() for key, var in self.ai_vars.items()}
+        values.update({key: field.get().strip() or ai.DEFAULTS[key] for key, field in self.ai_fields.items()})
+        self.config["ai"] = values
+        self.save()
+        ai.configure(values)
+        self.ai_note.configure(text="✓ 저장했습니다" + ("" if values["enabled"] else " (꺼짐)"), fg=C["ok"])
+
+    def test_ai(self):
+        self.save_ai()
+        self.ai_note.configure(text="연결 확인 중…", fg=C["muted"])
+        model = ai.settings["model"]
+
+        def work():
+            try:
+                names = ai.models()
+            except Exception as error:
+                text, color, names = f"Ollama에 연결하지 못했습니다 ({type(error).__name__}) — 설치·실행 여부를 확인해 주세요", C["bad"], []
+            else:
+                installed = any(n == model or n.split(":")[0] == model for n in names)
+                text = (f"✓ 연결됨 · 모델 {model} 준비됨" if installed else
+                        f"연결됨 · 모델 '{model}'이 없습니다 — 명령 프롬프트에서  ollama pull {model}")
+                color = C["ok"] if installed else C["warn"]
+
+            def show():
+                self.ai_note.configure(text=text, fg=color)
+                if names:
+                    self.ai_fields["model"].configure(values=names)
+            self.emit("call", show)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def ai_fill(self, parent_win, url_entry, size_entry, name_entry, release_entry):
+        """New Task 창의 'AI로 채우기': 붙여넣은 공지 글(없으면 상품 페이지)에서 정보를 뽑아 칸을 채웁니다."""
+        if not ai.on("extract"):
+            messagebox.showinfo("AI", "Setting → AI 연결에서 '사용'과 ③을 켜 주세요.", parent=parent_win)
+            return
+        dialog = Dialog(self, "AI로 채우기", "✦")
+        inner = tk.Frame(dialog.body, bg=C["panel"])
+        inner.pack(fill="both", expand=True, padx=20, pady=16)
+        label(inner, "발매 공지·상품 설명을 붙여넣으세요. 비워 두면 상품 링크 페이지를 읽습니다.", "muted").pack(anchor="w")
+        box = tk.Text(inner, height=10, width=60, bg=C["field"], fg=C["text"], insertbackground=C["text"],
+                      relief="flat", font=(FONT, 9), padx=8, pady=6, highlightthickness=1,
+                      highlightbackground=C["line"], highlightcolor=C["accent"])
+        box.pack(fill="both", expand=True, pady=(8, 0))
+        note = label(inner, "", "muted")
+        note.pack(anchor="w", pady=(8, 0))
+        buttons = tk.Frame(inner, bg=C["panel"])
+        buttons.pack(fill="x", pady=(10, 0))
+
+        def run():
+            text, link = box.get("1.0", "end").strip(), field_value(url_entry)
+            if not text and not link.startswith("http"):
+                note.configure(text="글을 붙여넣거나, 먼저 상품 링크를 넣어 주세요.", fg=C["bad"])
+                return
+            note.configure(text="AI가 읽는 중… (처음엔 30초 이상 걸릴 수 있어요)", fg=C["muted"])
+
+            def work():
+                try:
+                    info = ai.extract_info(text or ai.page_text(link), time.localtime().tm_year)
+                    error = None
+                except Exception as exc:
+                    info, error = None, f"실패: {type(exc).__name__} — Ollama가 켜져 있는지 확인해 주세요"
+
+                def apply():
+                    if not dialog.win.winfo_exists():
+                        return
+                    if error:
+                        note.configure(text=error, fg=C["bad"])
+                        return
+                    filled = []
+                    if info["name"]:
+                        name_entry.delete(0, "end")
+                        set_field(name_entry, info["name"])
+                        filled.append("이름")
+                    try:
+                        when = rel.parse_release(info["release_at"]) if info["release_at"] else None
+                    except ValueError:
+                        when = None
+                    if when:
+                        release_entry.delete(0, "end")
+                        set_field(release_entry, rel.format_release(when))
+                        filled.append("발매 예정")
+                    sizes = ", ".join(info["sizes"])
+                    if sizes and not field_value(size_entry) and len(info["sizes"]) == 1:
+                        set_field(size_entry, info["sizes"][0])
+                        filled.append("사이즈")
+                    note.configure(text=("✓ 채움: " + ", ".join(filled) if filled else "채울 정보를 찾지 못했습니다")
+                                   + (f" · 사이즈 후보: {sizes}" if sizes else "")
+                                   + (f" · 가격: {info['price']}" if info["price"] else ""), fg=C["ok"],
+                                   wraplength=self.theme.px(480))
+                self.emit("call", apply)
+
+            threading.Thread(target=work, daemon=True).start()
+
+        ttk.Button(buttons, text="✦  읽고 채우기", style="Accent.TButton", command=run).pack(side="right")
+        ttk.Button(buttons, text="닫기", command=dialog.win.destroy).pack(side="right", padx=(0, 8))
+        dialog.present(box)
+
     # ── 깃허브 업데이트 ─────────────────────────────────────────
 
     def update_target(self):
@@ -1961,6 +2098,8 @@ class App:
                 self.status["mem"].configure(text=f"MEM {value}MB" if value is not None else "MEM -")
             elif kind == "clock":
                 self.set_clock_offset(value)
+            elif kind == "call":  # 백그라운드 작업이 끝난 뒤 화면을 고치는 함수
+                value()
             elif kind == "update_check":
                 self.update_checked(*value)
             elif kind == "update_done":

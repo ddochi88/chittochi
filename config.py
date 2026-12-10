@@ -44,7 +44,8 @@ def load_config(path: Path) -> dict:
     for old in ("watch_windows", "discord_user_id"):  # 예전 버전 설정 (감시 창 수, 디스코드 멘션 ID)
         data.pop(old, None)
     data.setdefault("groups", [])  # Task 그룹 이름 목록
-    data.setdefault("auto_update", True)  # 켤 때 깃허브에서 새 버전 확인·적용
+    data.setdefault("auto_update", True)
+    data.setdefault("ai", {})  # 무료 로컬 AI(Ollama) 연결 설정 — ai.DEFAULTS 참고  # 켤 때 깃허브에서 새 버전 확인·적용
     data.setdefault("extensions", [])  # 봇의 모든 Chrome 창에 설치할 확장 프로그램 폴더
     data.setdefault("clean_interval_hours", DEFAULT_CLEAN_HOURS)  # 창 데이터 정리 주기
     sites = data.setdefault("sites", {})

@@ -20,6 +20,8 @@
 import re
 from urllib.parse import parse_qs, urlparse
 
+import ai
+
 HOME_URL = "https://www.musinsa.com/"
 LOGIN_URL = "https://www.musinsa.com/auth/login?referer=https%3A%2F%2Fwww.musinsa.com%2F"
 HOSTS = ("www.musinsa.com", "musinsa.com")
@@ -216,7 +218,18 @@ async def choose_options(page, size: str, note) -> None:
     if len(names) < count:
         raise Decline(f"옵션이 {count}단계인 상품입니다 — 사이즈 칸에 '색상/사이즈'처럼 {count}개를 '/'로 나눠 넣어 주세요")
     for index, name in enumerate(names[:count]):
-        options = await read_options(page, index)
+        try:
+            options = await read_options(page, index)
+        except Exception:
+            options = []
+        if not options and ai.on("assist"):  # 화면이 바뀌어 목록을 못 읽으면 AI가 옵션을 골라 누름
+            note("옵션 목록을 읽지 못해 AI에게 맡깁니다")
+            await ai.click_by_ai(page, "옵션(사이즈) 선택 드롭다운 열기", note)
+            await page.wait_for_timeout(500)
+            if not await ai.click_by_ai(page, f"옵션 목록에서 '{name}' 고르기 (품절 표시가 없는 것)", note):
+                raise Decline(f"옵션 '{name}'을(를) 고르지 못했습니다 (AI도 찾지 못함)")
+            await page.wait_for_timeout(300)
+            continue
         position = next((i for i, o in enumerate(options) if o["name"] == name), None)
         match = options[position] if position is not None else None
         if match is None:
@@ -246,7 +259,8 @@ async def start_checkout(page, task: dict | None = None, log=None):
     try:
         await buy.click(timeout=8000)
     except Exception:
-        raise Decline("'구매하기' 버튼을 누르지 못했습니다")
+        if not (ai.on("assist") and await ai.click_by_ai(page, "상품 '구매하기' 버튼 (장바구니 아님)", note)):
+            raise Decline("'구매하기' 버튼을 누르지 못했습니다")
     try:
         await page.wait_for_url(re.compile(r"/order/order-form|member\.one\.musinsa\.com|/auth/login"),
                                 wait_until="commit", timeout=LOAD_TIMEOUT_MS)

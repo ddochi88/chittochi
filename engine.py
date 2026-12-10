@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 from playwright.async_api import async_playwright
 
 import accounts as acc
+import ai
 import config as cfg
 import proxies as px
 from monitor import first_line
@@ -722,11 +723,29 @@ class Engine:
         finally:
             path = self.save_task_log(task, account["id"], runner)
             self.log(f"Task 종료 [{runner.result}]: {runner.title} → {path.name}")
+            if runner.result == "decline" and ai.on("explain"):
+                job = asyncio.create_task(self.explain_decline(runner, path))
+                self.background = getattr(self, "background", set())
+                self.background.add(job)  # 끝나기 전에 사라지지 않게 잡아 둡니다
+                job.add_done_callback(self.background.discard)
             if window.offscreen:  # 화면에 띄운 창(키패드)은 사용자가 닫게 둡니다
                 await window.close()
             self.busy.pop((site_key, account["id"]), None)
             self.tasks.pop(task_id, None)
             self.emit("task_end", (task_id, str(path)))
+
+    async def explain_decline(self, runner, path: Path):
+        """AI가 Decline 원인을 읽기 쉽게 정리해 디스코드로 보내고 로그 파일 끝에 붙입니다. (실패하면 조용히 건너뜀)"""
+        try:
+            summary = await ai.explain_decline(runner.lines)
+        except Exception as error:
+            self.log(f"AI Decline 분석 실패 ({type(error).__name__}): {runner.title}")
+            return
+        if not summary:
+            return
+        with path.open("a", encoding="utf-8") as file:
+            file.write(f"\n=== AI 분석 ({ai.settings['model']}) ===\n{summary}\n")
+        await self.notifier.send(f"🤖 Decline 분석: {runner.title}\n{summary[:1500]}")
 
     def save_task_log(self, task: dict, user_id: str, runner) -> Path:
         """Task가 끝나면 진행 기록을 logs/tasks/날짜/에 파일로 저장합니다."""

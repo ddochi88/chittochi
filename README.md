@@ -21,6 +21,12 @@
 Task·계정·프록시·웹훅·로그인 정보·로그·`.venv`는 그대로이고, 이전 프로그램 파일은 `_backup/v버전/`에 남습니다.
 실행 중인 Task가 있으면 업데이트하지 않습니다. 버전은 `VERSION` 파일, 바뀐 내용은 `CHANGELOG.md`.
 
+## AI 연결 (무료, 선택)
+
+[Ollama](https://ollama.com)를 설치하고 명령 프롬프트에서 `ollama pull qwen3:4b`(약 2.5GB) → Setting → **AI 연결**에서 `사용` 체크 → `연결 테스트`.
+PC 안에서 돌아서 요금이 없고 데이터가 밖으로 나가지 않습니다. 그래픽카드가 없으면 답 하나에 몇 초~수십 초 걸리므로,
+감시·결제 속도에는 쓰지 않고 막혔을 때의 도우미로만 씁니다. 보안문자(CAPTCHA) 풀기에는 쓰지 않습니다.
+
 ## 실행
 
 자세한 사용법은 [GUIDE.md](GUIDE.md)를 보세요. 다른 PC에서는 `chittochi_setup.bat`을 먼저 한 번 실행합니다.
@@ -71,6 +77,7 @@ Task·계정·프록시·웹훅·로그인 정보·로그·`.venv`는 그대로�
 | 파일 | 역할 |
 |---|---|
 | `sysinfo.py` | 상단 상태줄 값: CPU, 봇+Chrome 메모리, 네이버 서버 시각과의 차이 |
+| `ai.py` | 무료 로컬 AI(Ollama) 연결: Decline 원인 설명, 상품 페이지 판별·버튼 도우미(결제 화면 제외), New Task 정보 채우기 |
 | `updater.py` | 깃허브 저장소에서 새 버전 확인·적용 (사용자 데이터 보존, `_backup`에 이전 버전) |
 | `VERSION`, `CHANGELOG.md` | 버전 번호(업데이트 기준), 바뀐 내용 |
 | `ui.py` | 화면 (아이콘 메뉴 Tasks·Account·Setting, Create/Edit Task·Add Group 창) |

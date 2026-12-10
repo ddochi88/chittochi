@@ -10,6 +10,7 @@ import asyncio
 import random
 from datetime import datetime
 
+import ai
 import checkout
 import config as cfg
 import release as rel
@@ -225,5 +226,13 @@ class TaskRunner:
             self.say(f"Searching: 판별 오류 ({type(error).__name__}) {first_line(error)}")
             return "unknown"
         if status == "unknown":
-            self.say(f"Searching: 보이는 버튼 → {await self.checker.describe(page)}")
+            description = await self.checker.describe(page)
+            self.say(f"Searching: 보이는 버튼 → {description}")
+            if ai.on("assist"):  # 사이트 판별이 안 될 때만 AI에게 물어봅니다 (상품 페이지에서만)
+                try:
+                    status, why = await ai.judge_stock(description, await checkout.body_text(page),
+                                                       self.task.get("size", ""))
+                    self.say(f"Searching: AI 판단 → {STATE_NAMES[status]} ({why})")
+                except Exception as error:
+                    self.say(f"Searching: AI 판단 실패 ({type(error).__name__})")
         return status
