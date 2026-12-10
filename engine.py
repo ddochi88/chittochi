@@ -125,6 +125,23 @@ async def window_bounds(page, bounds: dict) -> None:
         await session.detach()
 
 
+async def new_window_page(context):
+    """같은 크롬(같은 로그인)에 탭이 아니라 새 창을 하나 열어 그 페이지를 돌려줍니다. 안 되면 새 탭."""
+    browser = context.browser
+    if browser is not None:
+        try:
+            session = await browser.new_browser_cdp_session()
+            try:
+                async with context.expect_page(timeout=5000) as info:
+                    await session.send("Target.createTarget", {"url": "about:blank", "newWindow": True})
+                return await info.value
+            finally:
+                await session.detach()
+        except Exception:
+            pass
+    return await context.new_page()
+
+
 class Window:
     """독립 Chrome 창 하나. 로그인 쿠키를 저장하는 창은 다시 열 때 복원합니다."""
 
@@ -751,7 +768,7 @@ class Engine:
             if mine:  # 화면에 보이는 내 크롬(또는 연결 모드 크롬)에 새 탭으로 (프록시·정리 없음)
                 context, attached = await self.my_context()
                 mode.append(attached)
-                page = await context.new_page()
+                page = await new_window_page(context)
                 pages.append(page)
                 return page
             context = await window.open(await self.driver(), OFFSCREEN_MODE, proxy)

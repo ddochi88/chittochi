@@ -260,14 +260,14 @@ def chrome_path() -> str | None:
 
 
 def open_in_chrome(url: str) -> None:
-    """평소 쓰는 Chrome에 새 탭으로 엽니다. (치또치가 조작하는 창이 아님) Chrome이 없으면 기본 브라우저로."""
+    """평소 쓰는 Chrome에 새 창으로 엽니다. (치또치가 조작하는 창이 아님) Chrome이 없으면 기본 브라우저로."""
     if not url:
         return
     chrome = chrome_path()
     if chrome:
         import subprocess
 
-        subprocess.Popen([chrome, url])
+        subprocess.Popen([chrome, "--new-window", url])  # 매번 새 창으로
     else:
         webbrowser.open(url)
 
@@ -1015,7 +1015,7 @@ class App:
         release_holder.append(release)
         my_chrome = tk.BooleanVar(value=False)
         ttk.Checkbutton(side, text="내 크롬 창에서 실행", variable=my_chrome).pack(anchor="w", pady=(16, 0))
-        label(side, "'🔗 내 크롬 열기'로 연 크롬 창(화면에 보임)에 새 탭을 열어 진행합니다. 그 창에서 한 번 로그인해 두면 "
+        label(side, "'🔗 내 크롬 열기'로 연 크롬(화면에 보임)에 새 창을 열어 진행합니다. 그 창에서 한 번 로그인해 두면 "
                     "그대로 씁니다. 프록시는 쓰지 않고, 같은 스토어는 한 번에 Task 하나만 돌아갑니다.",
               "faint", wraplength=scale(250)).pack(fill="x", pady=(6, 0))
         stock_button = ttk.Button(inner, text="📦  재고 보기 (옵션별 남은 개수)",
