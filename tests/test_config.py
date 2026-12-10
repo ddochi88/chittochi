@@ -58,7 +58,7 @@ def test_old_settings_are_dropped(tmp_path):
     path = tmp_path / "config.json"
     cfg.write_json(path, {"discord_user_id": "123", "watch_windows": 10, "sites": {}})
     data = cfg.load_config(path)
-    assert set(data) == {"sites", "groups", "extensions", "clean_interval_hours", "auto_update", "ai", "stealth"}
+    assert set(data) == {"sites", "groups", "extensions", "clean_interval_hours", "auto_update", "ai", "stealth", "ui_theme"}
     assert data["sites"]["playshop"]["products"] == []  # 지원 사이트는 빈 목록으로 채워짐
 
 

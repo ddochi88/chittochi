@@ -20,14 +20,33 @@ STATUS_MS = 1000  # 상단 상태줄 시계
 SYNC_MINUTES = 10  # 서버 시각 다시 맞춰 보는 간격
 
 # ── 디자인 ──────────────────────────────────────────────────────
-C = {  # 다크 + 민트 테마
-    "bg": "#0f1514", "rail": "#0b100f", "panel": "#131a19", "card": "#18201f", "field": "#1c2524",
-    "row": "#151c1b", "hover": "#222d2b", "line": "#26322f",
-    "text": "#e6f0ee", "muted": "#88a09b", "faint": "#56706a",
-    "accent": "#2fd6b5", "accent_hover": "#5ae3c7", "accent_dim": "#14302a", "on_accent": "#0b1412",
-    "ok": "#56d364", "ok_dim": "#132a18", "ok_line": "#2b6a36", "info": "#7cb7ff",
-    "warn": "#f5c84d", "orange": "#ff8a3d", "bad": "#f26b6b", "bad_dim": "#2a171b", "bad_line": "#6b2c36",
+PALETTES = {
+    "dark_mint": {  # 다크 + 민트 (기본)
+        "bg": "#0f1514", "rail": "#0b100f", "panel": "#131a19", "card": "#18201f", "field": "#1c2524",
+        "row": "#151c1b", "hover": "#222d2b", "line": "#26322f",
+        "text": "#e6f0ee", "muted": "#88a09b", "faint": "#56706a",
+        "accent": "#2fd6b5", "accent_hover": "#5ae3c7", "accent_dim": "#14302a", "on_accent": "#0b1412",
+        "ok": "#56d364", "ok_dim": "#132a18", "ok_line": "#2b6a36", "info": "#7cb7ff",
+        "warn": "#f5c84d", "orange": "#ff8a3d", "bad": "#f26b6b", "bad_dim": "#2a171b", "bad_line": "#6b2c36",
+        "ok_hover": "#1a3a21", "bad_hover": "#371c22",
+    },
+    "racing": {  # 레이싱 화이트: 흰 바탕 + 레이싱 레드 하나, 상단에 체커 띠
+        "bg": "#f5f6f8", "rail": "#eceef1", "panel": "#ffffff", "card": "#ffffff", "field": "#f1f3f5",
+        "row": "#fafafb", "hover": "#e4e7eb", "line": "#d9dce1",
+        "text": "#15171a", "muted": "#555c69", "faint": "#5d6470",
+        "accent": "#c8102e", "accent_hover": "#a00d25", "accent_dim": "#fde5e6", "on_accent": "#ffffff",
+        "ok": "#166b33", "ok_dim": "#e3f3e7", "ok_line": "#9fd2ad", "info": "#1a5bb0",
+        "warn": "#7f5300", "orange": "#9f4700", "bad": "#9f1239", "bad_dim": "#fbe4ea", "bad_line": "#e8a3b5",
+        "ok_hover": "#cfead6", "bad_hover": "#f6ccd7",
+    },
 }
+THEMES = {"dark_mint": "다크 + 민트 (기본)", "racing": "레이싱 화이트"}
+THEME_STYLE = {  # 테마별 글꼴 느낌: 제목 기울임, 상단 체커 띠
+    "dark_mint": {"title": "bold", "checker": False},
+    "racing": {"title": "bold italic", "checker": True},
+}
+current_theme = "dark_mint"
+C = dict(PALETTES["dark_mint"])  # 화면 전체가 읽는 색 — apply_theme()로 바꿈
 FONT = "Malgun Gothic"
 MONO = "Consolas"
 ACCOUNT_VIEW = {  # 마지막 Task에서 본 로그인 상태 → (표시, 색 태그)
@@ -52,10 +71,31 @@ TASK_VIEW = {  # Task 단계 → (표시, 색 태그)
     "stopped": ("■ 정지", "idle"),
 }
 CHECKED, UNCHECKED = "☑", "☐"
-STATS = (  # Show Stats 칸: (키, 캡션, 숫자 색)
-    ("total", "TOTAL", C["text"]), ("running", "RUNNING", C["info"]), ("monitor", "SEARCHING", C["info"]),
-    ("checkout", "CHECKOUT", C["warn"]), ("complete", "COMPLETE", C["ok"]), ("decline", "DECLINE", C["bad"]),
-)
+STATS = []  # Show Stats 칸: (키, 캡션, 숫자 색) — apply_theme()가 채움
+
+
+def _fill_stats():
+    STATS[:] = [
+        ("total", "TOTAL", C["text"]), ("running", "RUNNING", C["info"]), ("monitor", "SEARCHING", C["info"]),
+        ("checkout", "CHECKOUT", C["warn"]), ("complete", "COMPLETE", C["ok"]), ("decline", "DECLINE", C["bad"]),
+    ]
+
+
+def apply_theme(name: str) -> str:
+    """화면을 만들기 전에 한 번 부릅니다. 모르는 이름이면 기본 테마."""
+    global current_theme
+    current_theme = name if name in PALETTES else "dark_mint"
+    C.clear()
+    C.update(PALETTES[current_theme])
+    _fill_stats()
+    return current_theme
+
+
+def title_weight() -> str:
+    return THEME_STYLE[current_theme]["title"]
+
+
+_fill_stats()
 NO_ACCOUNT = "계정 없음 — Account에서 먼저 추가하세요"
 NO_GROUP = "(그룹 없음)"
 ACTIONS_IDLE = "▶ 시작    ✎ 수정    ✕ 삭제    🌐 크롬"
@@ -100,9 +140,9 @@ class Theme:
         for name, bg, hover, fg, border in (
             ("TButton", C["field"], C["hover"], C["text"], C["line"]),
             ("Accent.TButton", C["accent"], C["accent_hover"], C["on_accent"], C["accent"]),
-            ("Start.TButton", C["ok_dim"], "#1a3a21", C["ok"], C["ok_line"]),
-            ("Stop.TButton", C["bad_dim"], "#371c22", C["bad"], C["bad_line"]),
-            ("Danger.TButton", C["bad_dim"], "#371c22", C["bad"], C["bad_line"]),
+            ("Start.TButton", C["ok_dim"], C["ok_hover"], C["ok"], C["ok_line"]),
+            ("Stop.TButton", C["bad_dim"], C["bad_hover"], C["bad"], C["bad_line"]),
+            ("Danger.TButton", C["bad_dim"], C["bad_hover"], C["bad"], C["bad_line"]),
         ):
             style.configure(name, background=bg, foreground=fg, padding=(14, 7), relief="flat", borderwidth=1,
                             focuscolor=bg, bordercolor=border, lightcolor=bg, darkcolor=bg,
@@ -140,7 +180,7 @@ class Theme:
 
 def label(parent, text="", kind="body", bg=None, **options):
     fonts = {
-        "title": ((FONT, 13, "bold"), C["text"]), "h": ((FONT, 11, "bold"), C["text"]),
+        "title": ((FONT, 13, title_weight()), C["text"]), "h": ((FONT, 11, title_weight()), C["text"]),
         "body": ((FONT, 10), C["text"]), "muted": ((FONT, 9), C["muted"]), "faint": ((FONT, 8), C["faint"]),
         "caps": ((FONT, 8, "bold"), C["muted"]), "mono": ((MONO, 9, "bold"), C["ok"]),
         "mono_caption": ((MONO, 8), C["faint"]),
@@ -320,3 +360,16 @@ class Dialog:
         win.grab_set()
         if focus:
             focus.focus_set()
+
+
+def checker_strip(parent, bg, squares=10, size=6):
+    """레이싱 테마의 작은 체커기 띠 (2줄). 다른 테마에서는 None."""
+    if not THEME_STYLE[current_theme]["checker"]:
+        return None
+    strip = tk.Canvas(parent, width=squares * size, height=size * 2, bg=bg, highlightthickness=0, bd=0)
+    for row in range(2):
+        for col in range(squares):
+            if (row + col) % 2 == 0:
+                strip.create_rectangle(col * size, row * size, (col + 1) * size, (row + 1) * size,
+                                       fill=C["text"], width=0)
+    return strip

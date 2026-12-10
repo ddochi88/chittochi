@@ -16,7 +16,7 @@ from notify import is_discord_webhook
 import updater
 import ai
 
-from ui_common import BASE, C, FONT, LOGS, MONO, WEBHOOKS, card, label, wrapping
+from ui_common import BASE, C, FONT, LOGS, MONO, THEMES, WEBHOOKS, card, label, wrapping
 
 
 class SettingsPage:
@@ -125,6 +125,19 @@ class SettingsPage:
         ttk.Button(buttons, text="지금 모두 정리", command=self.clean_now).pack(side="right")
         ttk.Button(buttons, text="주기 저장", style="Accent.TButton", command=self.save_clean_interval).pack(
             side="right", padx=(0, 8))
+
+        # 화면 테마
+        frame, _, inner = card(right_col, "화면 테마", "창 색깔·분위기 — 저장하고 치또치를 다시 켜면 바뀝니다")
+        frame.pack(fill="x", pady=(14, 0))
+        row = tk.Frame(inner, bg=C["card"])
+        row.pack(fill="x")
+        label(row, "테마", "muted").pack(side="left")
+        self.theme_box = ttk.Combobox(row, state="readonly", width=20, values=list(THEMES.values()))
+        self.theme_box.set(THEMES.get(self.config.get("ui_theme"), THEMES["dark_mint"]))
+        self.theme_box.pack(side="left", padx=(8, 8))
+        ttk.Button(row, text="테마 저장", style="Accent.TButton", command=self.save_theme).pack(side="right")
+        self.theme_note = label(inner, "", "faint")
+        self.theme_note.pack(fill="x", pady=(8, 0))
 
         # 웹훅
         frame, right, inner = card(right_col, "디스코드 웹훅", "채널 설정 → 연동 → 웹후크 → 웹후크 URL 복사")
@@ -441,6 +454,17 @@ class SettingsPage:
         self.ext_note.configure(text=f"✓ 저장했습니다 ({on}, 다음에 켜는 창부터)", fg=C["ok"])
         self.root.after(4000, lambda: self.ext_note.configure(text=""))
         self.log("결제 확장 활성화 정보를 저장했습니다.")
+
+    def save_theme(self):
+        chosen = next((key for key, title in THEMES.items() if title == self.theme_box.get()), "dark_mint")
+        if chosen == self.config.get("ui_theme", "dark_mint"):
+            self.theme_note.configure(text="이미 쓰고 있는 테마입니다.")
+            return
+        self.config["ui_theme"] = chosen
+        self.save()
+        self.theme_note.configure(text=f"✓ '{THEMES[chosen]}' 저장 — 치또치를 다시 켜면 바뀝니다 (실행 중인 Task는 끄기 전에 정지하세요)",
+                                  fg=C["ok"])
+        self.log(f"화면 테마를 '{THEMES[chosen]}'(으)로 저장했습니다. 다시 켜면 적용됩니다.")
 
     def save_clean_interval(self):
         try:

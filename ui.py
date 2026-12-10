@@ -29,7 +29,7 @@ import ai
 
 from ui_common import (
     BASE, BELL, C, CONFIG, DEFAULT_EXTENSION, FANFARE, FONT, LOGS, MONO, NAV, POLL_MS, STATUS_MS, SYNC_MINUTES,
-    Theme, Tooltip, label,
+    Theme, Tooltip, apply_theme, checker_strip, label,
 )
 from ui_accounts import AccountsPage
 from ui_history import HistoryWindow
@@ -41,10 +41,11 @@ from ui_tasks import TasksPage
 class App(TasksPage, AccountsPage, ProxiesPage, SettingsPage, HistoryWindow):
     def __init__(self, root):
         self.root = root
+        self.config = cfg.load_config(CONFIG)
+        apply_theme(self.config.get("ui_theme", "dark_mint"))  # 색은 화면을 만들기 전에 정합니다
         self.theme = Theme(root)
         self.messages = queue.Queue()
         self.logbook = LogBook(LOGS)
-        self.config = cfg.load_config(CONFIG)
         self.notifier = Notifier(log=self.log)
         self.engine = Engine(BASE, emit=self.emit, log=self.log)
         self.engine.notifier = self.notifier
@@ -148,6 +149,8 @@ class App(TasksPage, AccountsPage, ProxiesPage, SettingsPage, HistoryWindow):
         bar.pack_propagate(False)
         mono = (MONO, 9)
         self.status = {}
+        if checker_strip(bar, C["rail"]) is not None:  # 레이싱 테마: 상태줄 아래 빨간 줄 하나
+            tk.Frame(bar, bg=C["accent"], height=self.theme.px(3)).pack(side="bottom", fill="x")
 
         def item(key, fg=C["muted"], dot=None, sep=True):
             if sep and self.status:
@@ -164,6 +167,9 @@ class App(TasksPage, AccountsPage, ProxiesPage, SettingsPage, HistoryWindow):
         item("sync", dot=C["faint"])
         item("running", dot=C["info"], sep=False)
         item("actionable", dot=C["orange"], sep=False)
+        flag = checker_strip(bar, C["rail"])  # 레이싱 테마: 오른쪽 끝 작은 체커 띠
+        if flag:
+            flag.pack(side="right", padx=(0, 14))
         Tooltip(self.status["mem"], "봇 + 봇이 띄운 Chrome 창들이 쓰는 메모리")
         Tooltip(self.status["sync"], "시간 서버(안 되면 네이버)와 이 PC 시각의 차이 (+면 PC가 느림). 10분마다 다시 재서 발매 시각 계산·로그·시계에 적용합니다")
         Tooltip(self.status["actionable"], "결제창에 들어가 키패드 입력을 기다리는 Task")
