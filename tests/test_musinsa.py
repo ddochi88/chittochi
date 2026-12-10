@@ -40,3 +40,8 @@ def test_goods_number_becomes_url_and_payment():
     assert cfg.normalize_product("playshop", "123") == "123"
     assert cfg.payment_of("musinsa") == "무신사페이"
     assert cfg.payment_of("playshop") == "네이버페이"
+
+
+def test_two_level_names():
+    assert musinsa.option_names("그레이/XL") == ["그레이", "XL"]
+    assert "있는 옵션: M, L(품절)" in musinsa.missing("XL", [{"name": "M", "sold": False}, {"name": "L", "sold": True}])

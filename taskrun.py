@@ -222,6 +222,8 @@ class TaskRunner:
                 status = await self.checker.check(page, self.task)  # 고른 사이즈의 재고까지 봄
             else:
                 status = await self.checker.check(page)
+        except Decline:
+            raise  # 사이트가 '이 설정으로는 못 산다'고 분명히 알려 준 경우 (예: 없는 옵션) — 기다리지 않고 멈춤
         except Exception as error:
             self.say(f"Searching: 판별 오류 ({type(error).__name__}) {first_line(error)}")
             return "unknown"

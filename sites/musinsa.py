@@ -59,18 +59,34 @@ OPTIONS_JS = r"""() => [...document.querySelectorAll('[data-mds="StaticDropdownM
   .filter(e => e.offsetParent)
   .map(e => {
     const first = (e.innerText || '').trim().split('\n')[0].trim();
-    const sold = /\(품절\)|품절/.test(e.innerText || '');
+    const sold = /품절|재입고\s*알림/.test(e.innerText || '');
     return {name: first.replace(/\s*\(품절\)\s*$/, '').trim(), sold};
   })"""
+# 옵션 드롭다운 칸(단계)에 번호표를 붙입니다. 옵션을 고르면 그 칸의 input 이 사라지고 고른 글자만 남기 때문에
+# (예: 색상 '그레이'를 고르면 '0컬러' input 이 없어짐) input 순서가 아니라 칸 자체를 기준으로 찾습니다.
+LEVELS_JS = r"""() => {
+  const boxes = [...document.querySelectorAll('[data-mds="DropdownTriggerBox"]')];
+  let n = 0;
+  for (const b of boxes) {
+    const input = b.querySelector('input');
+    const isOption = b.hasAttribute('data-chittochi-level') ||
+      (input ? input.getAttribute('data-button-id') === 'option_type' : true);
+    if (!isOption) continue;
+    if (!b.hasAttribute('data-chittochi-level')) b.setAttribute('data-chittochi-level', String(n));
+    n++;
+  }
+  return n;
+}"""
+LEVEL = '[data-chittochi-level="{}"]'
 
 
 def option_names(size: str) -> list[str]:
-    """Task의 사이즈 칸 → 고를 옵션 이름들. 2단 옵션은 '색상/사이즈' (예: 'Black/L')."""
+    """Task의 사이즈 칸 → 고를 옵션 이름들. 2단 옵션은 '색상/사이즈' (예: '그레이/XL')."""
     return [part.strip() for part in (size or "").split("/") if part.strip()]
 
 
 def classify(signals: dict, options: list[dict] | None, wanted: str = "") -> str:
-    """signals: STATE_JS 결과 / options: 첫 드롭다운의 옵션 목록 (없으면 None) / wanted: 고를 첫 옵션 이름"""
+    """signals: STATE_JS 결과 / options: 마지막 옵션 단계의 목록 (없으면 None) / wanted: 고를 옵션 이름"""
     if not signals:
         return "unknown"
     if signals.get("saleType") not in (None, "SALE") and not signals.get("buyOn"):
@@ -81,7 +97,7 @@ def classify(signals: dict, options: list[dict] | None, wanted: str = "") -> str
         if wanted:
             match = next((o for o in options if o["name"] == wanted), None)
             if match is None:
-                return "unknown"  # 아직 옵션이 안 열렸거나 이름이 다름 — start_checkout에서 자세히 알려 줌
+                return "unknown"
             return "sold_out" if match["sold"] else "in_stock"
         return "in_stock" if any(not o["sold"] for o in options) else "sold_out"
     if SOLD_TEXT.search(signals.get("buyText", "")):
@@ -89,35 +105,97 @@ def classify(signals: dict, options: list[dict] | None, wanted: str = "") -> str
     return "in_stock" if signals.get("buyOn") else "sold_out"
 
 
-async def read_options(page, index: int = 0) -> list[dict]:
-    """index번째 드롭다운을 열어 옵션 목록을 읽습니다. (열어 둔 채로 둡니다)"""
-    trigger = page.locator(DROPDOWN).nth(index)
-    await trigger.scroll_into_view_if_needed(timeout=3000)
-    await trigger.click(timeout=3000)
-    for _ in range(10):
+async def option_levels(page) -> int:
+    return await page.evaluate(LEVELS_JS)
+
+
+async def read_options(page, level: int = 0, close: bool = False) -> list[dict]:
+    """level번째 옵션 칸을 열어 목록을 읽습니다. close=True면 읽고 다시 닫습니다."""
+    box = page.locator(LEVEL.format(level)).first
+    await box.scroll_into_view_if_needed(timeout=3000)
+    await box.click(timeout=3000)
+    options = []
+    for _ in range(15):
         options = await page.evaluate(OPTIONS_JS)
         if options:
-            return options
+            break
         await page.wait_for_timeout(100)
-    return []
+    if close:
+        try:
+            await box.click(timeout=2000)
+        except Exception:
+            pass
+    return options
+
+
+async def box_text(page, level: int) -> str:
+    """옵션 칸에 지금 보이는 글자 (이미 골라져 있으면 그 이름)."""
+    try:
+        return (await page.locator(LEVEL.format(level)).first.inner_text(timeout=1000)).strip()
+    except Exception:
+        return ""
+
+
+def missing(name: str, options: list[dict]) -> str:
+    have = ", ".join(o["name"] + ("(품절)" if o["sold"] else "") for o in options)
+    return f"옵션 '{name}'이(가) 없습니다 (있는 옵션: {have}) — Task의 사이즈 칸을 사이트 글자 그대로 고쳐 주세요"
+
+
+async def pick(page, level: int, name: str, note=None) -> str:
+    """level번째 칸에서 name을 고릅니다. 'ok' / 'sold' . 없으면 Decline."""
+    from checkout import Decline
+
+    if await box_text(page, level) == name:  # 이미 골라져 있음 (기본 선택)
+        return "ok"
+    options = await read_options(page, level)
+    position = next((i for i, o in enumerate(options) if o["name"] == name), None)
+    if options and position is None:
+        raise Decline(missing(name, options))
+    if position is None:
+        raise Decline(f"옵션 목록을 읽지 못했습니다 ({level + 1}번째 칸)")
+    if options[position]["sold"]:
+        await page.locator(LEVEL.format(level)).first.click(timeout=2000)  # 목록 닫기
+        return "sold"
+    # 목록에서 읽은 순서대로 누릅니다 (글자로 찾으면 'L'이 'XL'에 걸리거나 배송 안내 글자와 붙어 버림)
+    await page.locator(f"{OPTION_ITEM}:visible").nth(position).click(timeout=3000)
+    if note:
+        note(f"옵션 '{name}' 선택")
+    await page.wait_for_timeout(250)
+    return "ok"
 
 
 async def check(page, task: dict | None = None) -> str:
-    """구매 버튼이 뜨면 판별합니다. 사이즈를 넣은 Task는 그 사이즈의 품절 여부까지 봅니다."""
+    """구매 버튼이 뜨면 판별합니다. 사이즈를 넣은 Task는 그 옵션(색상/사이즈)의 품절 여부까지 봅니다.
+    넣은 옵션 이름이 상품에 아예 없으면 계속 기다리지 않고 Decline 합니다."""
+    from checkout import Decline
+
     try:
         await page.locator(f"{BUY_BUTTON}, {DROPDOWN}").first.wait_for(timeout=LOAD_TIMEOUT_MS)
     except Exception:
         pass
-    wanted = (option_names((task or {}).get("size", "")) or [""])[0]
+    names = option_names((task or {}).get("size", ""))
     for _ in range(CHECK_TRIES):
         signals = await page.evaluate(STATE_JS)
+        levels = await option_levels(page) if signals.get("buy") else 0
         options = None
-        if signals.get("dropdowns") and signals.get("buy"):
+        if levels:
+            if names and len(names) < levels:
+                raise Decline(f"옵션이 {levels}단계인 상품입니다 — 사이즈 칸에 '색상/사이즈'처럼 "
+                              f"{levels}개를 '/'로 나눠 넣어 주세요 (예: 그레이/XL)")
             try:
-                options = await read_options(page)
-                await page.keyboard.press("Escape")
+                for level, name in enumerate(names[:levels - 1]):  # 앞 단계(색상 등)를 먼저 고름
+                    if await pick(page, level, name) == "sold":
+                        return "sold_out"
+                options = await read_options(page, levels - 1, close=True)
+            except Decline:
+                raise
             except Exception:
                 options = None
+            wanted = names[levels - 1] if names else ""
+            if options and wanted and not any(o["name"] == wanted for o in options):
+                raise Decline(missing(wanted, options))
+        else:
+            wanted = names[-1] if names else ""
         state = classify(signals, options, wanted)
         if state != "unknown":
             return state
@@ -127,14 +205,15 @@ async def check(page, task: dict | None = None) -> str:
 
 async def describe(page) -> str:
     signals = await page.evaluate(STATE_JS)
+    parts = []
     try:
-        options = await read_options(page) if signals.get("dropdowns") else []
-        await page.keyboard.press("Escape")
+        for level in range(await option_levels(page)):
+            options = await read_options(page, level, close=True)
+            parts.append(", ".join(o["name"] + ("(품절)" if o["sold"] else "") for o in options[:20]) or "?")
     except Exception:
-        options = []
-    names = ", ".join(o["name"] + ("(품절)" if o["sold"] else "") for o in options[:20])
+        pass
     return (f"판매상태 {signals.get('saleType')} · 구매버튼 {'켜짐' if signals.get('buyOn') else '꺼짐/없음'}"
-            f" [{signals.get('buyText', '')}] · 옵션 {names or '없음'}")
+            f" [{signals.get('buyText', '')}] · 옵션 {' / '.join(parts) or '없음'}")
 
 
 # ── 로그인 ──────────────────────────────────────────────────────
@@ -206,44 +285,35 @@ async def login(page, user_id: str, password: str, log=None) -> str:
 # ── 결제 ────────────────────────────────────────────────────────
 
 async def choose_options(page, size: str, note) -> None:
-    """드롭다운(1~2단)에서 옵션을 고릅니다. 사이즈 칸: 'L' 또는 '색상/사이즈'."""
+    """옵션 칸(1~2단)에서 옵션을 고릅니다. 사이즈 칸: 'L' 또는 '색상/사이즈' (예: 그레이/XL)."""
     from checkout import Decline
 
-    count = await page.locator(DROPDOWN).count()
-    if not count:
+    levels = await option_levels(page)
+    if not levels:
         return  # 옵션 없는 상품
     names = option_names(size)
     if not names:
         raise Decline("옵션(사이즈)을 골라야 하는 상품입니다 — Task를 수정해 사이즈를 넣어 주세요")
-    if len(names) < count:
-        raise Decline(f"옵션이 {count}단계인 상품입니다 — 사이즈 칸에 '색상/사이즈'처럼 {count}개를 '/'로 나눠 넣어 주세요")
-    for index, name in enumerate(names[:count]):
+    if len(names) < levels:
+        raise Decline(f"옵션이 {levels}단계인 상품입니다 — 사이즈 칸에 '색상/사이즈'처럼 {levels}개를 '/'로 나눠 넣어 주세요")
+    for level, name in enumerate(names[:levels]):
         try:
-            options = await read_options(page, index)
-        except Exception:
-            options = []
-        if not options and ai.on("assist"):  # 화면이 바뀌어 목록을 못 읽으면 AI가 옵션을 골라 누름
-            note("옵션 목록을 읽지 못해 AI에게 맡깁니다")
-            await ai.click_by_ai(page, "옵션(사이즈) 선택 드롭다운 열기", note)
+            result = await pick(page, level, name, note)
+        except Decline:
+            if not ai.on("assist"):
+                raise
+            # 화면이 바뀌어 목록을 못 읽으면 AI가 옵션을 골라 누름 (상품 페이지에서만)
+            note("옵션 칸을 읽지 못해 AI에게 맡깁니다")
+            await ai.click_by_ai(page, f"{level + 1}번째 옵션 선택 드롭다운 열기", note)
             await page.wait_for_timeout(500)
             if not await ai.click_by_ai(page, f"옵션 목록에서 '{name}' 고르기 (품절 표시가 없는 것)", note):
-                raise Decline(f"옵션 '{name}'을(를) 고르지 못했습니다 (AI도 찾지 못함)")
-            await page.wait_for_timeout(300)
-            continue
-        position = next((i for i, o in enumerate(options) if o["name"] == name), None)
-        match = options[position] if position is not None else None
-        if match is None:
-            have = ", ".join(o["name"] for o in options)
-            raise Decline(f"옵션 '{name}'이(가) 없습니다 (있는 옵션: {have})")
-        if match["sold"]:
+                raise
+            result = "ok"
+        if result == "sold":
             raise Decline(f"옵션 '{name}'은(는) 품절입니다")
-        # 목록에서 읽은 순서대로 누릅니다 (글자로 찾으면 'L'이 'XL'에 걸리거나 배송 안내 글자와 붙어 버림)
-        await page.locator(f"{OPTION_ITEM}:visible").nth(position).click(timeout=3000)
-        note(f"옵션 '{name}' 선택")
-        await page.wait_for_timeout(250)
     chosen = " ".join(await page.locator('[class*="SelectedOption__Title"]').all_inner_texts())
-    if names[count - 1] not in chosen:
-        raise Decline(f"옵션을 골랐지만 선택 목록에 '{names[count - 1]}'이(가) 보이지 않습니다")
+    if names[levels - 1] not in chosen:
+        raise Decline(f"옵션을 골랐지만 선택 목록에 '{names[levels - 1]}'이(가) 보이지 않습니다")
 
 
 async def start_checkout(page, task: dict | None = None, log=None):
