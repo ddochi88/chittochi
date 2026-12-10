@@ -27,7 +27,9 @@ from playwright.async_api import async_playwright
 import accounts as acc
 import ai
 import config as cfg
+import history
 import proxies as px
+import stealth
 from monitor import first_line
 from taskrun import TaskRunner
 
@@ -50,7 +52,8 @@ WINDOW_SIZE_ARG = "--window-size=1280,900"  # 처음 창 크기 (쇼핑몰은 PC
 # Task 창에서는 쇼핑몰(과 그 이미지 서버)의 이미지·글꼴·영상만 받지 않아 페이지가 빨리 뜹니다.
 # 네이버페이·토스 등 결제 화면은 그림이 필요해서 막지 않습니다.
 SHOP_ASSET_HOSTS = (r"playshop\.co\.kr|cafe24\.com|cafe24img\.com|shooook\.co\.kr|tune\.kr|cdn\.shopify\.com|"
-                    r"vreview\.tv|kasina\.co\.kr|kasina-store\.com")
+                    r"vreview\.tv|kasina\.co\.kr|kasina-store\.com|"
+                    r"musinsa\.com|msscdn\.net")  # 무신사 상품·주문서 이미지 (image/static.msscdn.net)
 HEAVY_ASSETS = re.compile(
     rf"^https?://(?:[^/]*\.)?(?:{SHOP_ASSET_HOSTS})(?::\d+)?/[^?#]*"
     r"\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp4|webm|mov)(?:[?#]|$)", re.I)
@@ -160,6 +163,7 @@ class Window:
         self.extension_pages: list[str] = []  # 설치한 확장 프로그램의 설정(팝업) 화면 주소
         self.extension_ids: list[str] = []  # 설치한 확장 프로그램 id
         self.lock = asyncio.Lock()
+        self.stealth = True  # 자동화 흔적 줄이기 (stealth.py) — Engine.set_stealth로 바꿈
 
     @property
     def is_open(self) -> bool:
@@ -181,12 +185,16 @@ class Window:
                         + (EXTENSION_ARGS if folders else []))
                 args.append(WINDOW_SIZE_ARG)
                 options = {"proxy": px.to_playwright(proxy)} if proxy else {}
+                args, ignore, extra = stealth.launch_options(self.stealth, args, ["--disable-extensions"])
+                options.update(extra)
                 context = await playwright.chromium.launch_persistent_context(
                     str(self.profile), channel="chrome", headless=mode == HEADLESS,
-                    ignore_default_args=["--disable-extensions"], args=args,
+                    ignore_default_args=ignore, args=args,
                     no_viewport=True,  # 페이지가 실제 창 크기를 따릅니다 (키패드 창을 줄였을 때 잘리지 않게)
                     **options,
                 )
+                if self.stealth:
+                    await stealth.apply(context, headless=mode == HEADLESS, log=self.log)
                 self.context, self.mode, self.proxy = context, mode, proxy
                 context.on("close", lambda *_: self.closed(context))
                 context.on("page", self.new_page)
@@ -427,10 +435,31 @@ TRACKERS = re.compile(
     r"t1\.kakaocdn\.net/kas|clarity\.ms|hotjar\.com|channel\.io)(?:[:/]|$)", re.I)
 
 
-async def block_heavy_assets(context) -> None:
-    """Task 창을 빠르게: 쇼핑몰 이미지·글꼴, 광고·통계 스크립트를 받지 않습니다."""
-    await context.route(HEAVY_ASSETS, lambda route: route.abort())
-    await context.route(TRACKERS, lambda route: route.abort())
+# 결제·키패드 화면은 그림이 키패드 숫자일 수 있어 절대 막지 않습니다
+PAY_PAGE_HOSTS = re.compile(r"(?:^|\.)(?:musinsapayments\.com|naver\.com|kream\.co\.kr|tosspayments\.com)$", re.I)
+
+
+def from_pay_page(request) -> bool:
+    """이 요청을 보낸 화면(프레임)이 결제·키패드 화면인지. 알 수 없으면 True(막지 않음)."""
+    try:
+        host = urlparse(request.frame.url).hostname or ""
+    except Exception:
+        return True
+    return bool(PAY_PAGE_HOSTS.search(host))
+
+
+async def skip_heavy(route) -> None:
+    if from_pay_page(route.request):
+        await route.fallback()
+    else:
+        await route.abort()
+
+
+async def block_heavy_assets(target) -> None:
+    """Task 창(context) 또는 탭(page)을 빠르게: 쇼핑몰 이미지·글꼴, 광고·통계 스크립트를 받지 않습니다.
+    결제·키패드 화면에서 보낸 요청은 그대로 둡니다."""
+    await target.route(HEAVY_ASSETS, skip_heavy)
+    await target.route(TRACKERS, lambda route: route.abort())
 
 
 def safe_name(text: str) -> str:
@@ -471,6 +500,14 @@ class Engine:
                                    on_close=lambda _w: self.emit("naver", self.naver_state()),
                                    extensions=lambda: self.extensions, extra_settings=self.extension_extra)
         self.start_lock = asyncio.Lock()
+        self.stealth = True
+
+    def set_stealth(self, enabled: bool):
+        """자동화 흔적 줄이기 켜기/끄기. 다음에 여는 창부터 적용됩니다.
+        (연결 모드로 붙는 사용자의 크롬에는 손대지 않습니다 — 원래 일반 크롬이라 필요 없음)"""
+        self.stealth = bool(enabled)
+        for window in [self.naver_window, self.my_window, *self.account_windows.values()]:
+            window.stealth = self.stealth
 
     def run(self, coroutine):
         """화면 스레드에서 호출합니다."""
@@ -616,6 +653,7 @@ class Engine:
                 on_page=self.tracker(site, user_id),
                 extensions=lambda: self.extensions, extra_settings=self.extension_extra,
             )
+            self.account_windows[key].stealth = self.stealth
         return self.account_windows[key]
 
     async def open_extension_settings(self, site: str, account: dict):
@@ -770,6 +808,8 @@ class Engine:
                 mode.append(attached)
                 page = await new_window_page(context)
                 pages.append(page)
+                # 이 Task 탭만 이미지·글꼴을 막습니다 (결제 팝업은 새 탭이라 영향 없음, 내 크롬의 다른 탭도 그대로)
+                await block_heavy_assets(page)
                 return page
             context = await window.open(await self.driver(), OFFSCREEN_MODE, proxy)
             await self.maybe_clean(window)  # 정리 주기가 지났으면 캐시·쿠키를 먼저 지웁니다
@@ -809,6 +849,10 @@ class Engine:
         finally:
             path = self.save_task_log(task, account["id"], runner)
             self.log(f"Task 종료 [{runner.result}]: {runner.title} → {path.name}")
+            try:  # 구매 기록 한 줄 (실패해도 Task 정리는 계속)
+                history.record(self.task_logs.parent, history.make_row(task, account["id"], runner, path))
+            except Exception as error:
+                self.log(f"구매 기록 저장 실패 ({type(error).__name__}): {runner.title}")
             if runner.result == "decline" and ai.on("explain"):
                 job = asyncio.create_task(self.explain_decline(runner, path))
                 self.background = getattr(self, "background", set())

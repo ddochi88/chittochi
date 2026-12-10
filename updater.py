@@ -96,6 +96,51 @@ def _root_in_zip(names: list[str]) -> str:
     raise ValueError("치또치 업데이트 파일이 아닙니다 (ui.py / VERSION 없음).")
 
 
+# 새 버전에 없으면 지우는 프로그램 파일 (이전 버전에서 없앤 모듈이 남아 import되는 것을 막음).
+# 사용자가 넣어 둔 다른 파일은 건드리지 않도록 파이썬 파일만 정리합니다. 지운 파일도 _backup에 남습니다.
+PRUNE_SUFFIXES = {".py"}
+
+
+def _program_items(base: Path):
+    return [item for item in base.iterdir() if item.name not in KEEP]
+
+
+def _backup_program(base: Path, version: str) -> Path:
+    """지금 프로그램 파일을 _backup/v버전/ 에 복사합니다."""
+    backup = base / "_backup" / f"v{version}"
+    shutil.rmtree(backup, ignore_errors=True)
+    backup.mkdir(parents=True, exist_ok=True)
+    for item in _program_items(base):
+        (shutil.copytree if item.is_dir() else shutil.copy2)(item, backup / item.name)
+    return backup
+
+
+def _install(source: Path, base: Path) -> None:
+    """source의 프로그램 파일로 base를 바꿉니다. source에 없는 .py 파일은 지웁니다."""
+    for item in source.iterdir():
+        if item.name in KEEP:
+            continue
+        dest = base / item.name
+        if item.is_dir():
+            shutil.copytree(item, dest, dirs_exist_ok=True)
+        elif not (dest.is_file() and dest.read_bytes() == item.read_bytes()):
+            shutil.copy2(item, dest)
+    for path in stale_files(source, base):
+        path.unlink()
+
+
+def stale_files(source: Path, base: Path) -> list[Path]:
+    """base에는 있지만 source(새 프로그램)에는 없는 .py 파일. KEEP 폴더(.venv·profiles 등)는 보지 않습니다."""
+    stale = []
+    for path in base.rglob("*"):
+        rel = path.relative_to(base)
+        if rel.parts[0] in KEEP or "__pycache__" in rel.parts or not path.is_file():
+            continue
+        if path.suffix in PRUNE_SUFFIXES and not (source / rel).exists():
+            stale.append(path)
+    return sorted(stale)
+
+
 def apply(zip_path, base: Path = BASE) -> tuple[str, str]:
     """zip을 적용합니다. (이전 버전, 새 버전)을 돌려줍니다."""
     old = current_version(base)
@@ -106,24 +151,39 @@ def apply(zip_path, base: Path = BASE) -> tuple[str, str]:
             raise ValueError(f"지금 버전(v{old})보다 높은 버전이 아닙니다 (v{new}).")
         archive.extractall(tmp)
         source = Path(tmp) / root if root else Path(tmp)
-
-        backup = base / "_backup" / f"v{old}"
-        shutil.rmtree(backup, ignore_errors=True)
-        backup.mkdir(parents=True, exist_ok=True)
-        for item in base.iterdir():
-            if item.name in KEEP:
-                continue
-            (shutil.copytree if item.is_dir() else shutil.copy2)(item, backup / item.name)
-
-        for item in source.iterdir():
-            if item.name in KEEP:
-                continue
-            dest = base / item.name
-            if item.is_dir():
-                shutil.copytree(item, dest, dirs_exist_ok=True)
-            elif not (dest.is_file() and dest.read_bytes() == item.read_bytes()):
-                shutil.copy2(item, dest)
+        _backup_program(base, old)
+        _install(source, base)
     return old, new
+
+
+def backups(base: Path = BASE) -> list[str]:
+    """되돌릴 수 있는 이전 버전 목록 (높은 버전부터). 지금 버전과 같은 것은 빼고, VERSION이 있는 것만."""
+    folder = base / "_backup"
+    if not folder.is_dir():
+        return []
+    now = current_version(base)
+    found = [item.name[1:] for item in folder.iterdir()
+             if item.is_dir() and item.name.startswith("v") and (item / "VERSION").is_file() and (item / "ui.py").is_file()]
+    return sorted((v for v in found if v != now), key=parse_ver, reverse=True)
+
+
+def rollback(version: str | None = None, base: Path = BASE) -> tuple[str, str]:
+    """_backup/v버전/ 의 프로그램으로 되돌립니다 (기본: 가장 최근 백업). (지금 버전, 되돌린 버전)을 돌려줍니다.
+    지금 버전도 _backup에 남기므로 다시 앞으로 갈 수 있습니다. 사용자 데이터는 건드리지 않습니다."""
+    choices = backups(base)
+    if not choices:
+        raise ValueError("되돌릴 이전 버전이 없습니다 (_backup 폴더가 비어 있음).")
+    version = version or choices[0]
+    if version not in choices:
+        raise ValueError(f"_backup 에 v{version} 이 없습니다.")
+    now = current_version(base)
+    with tempfile.TemporaryDirectory() as tmp:
+        # 백업 폴더를 먼저 따로 복사해 둡니다 (지금 버전 백업이 같은 이름을 덮어써도 안전하게)
+        source = Path(tmp) / "restore"
+        shutil.copytree(base / "_backup" / f"v{version}", source)
+        _backup_program(base, now)
+        _install(source, base)
+    return now, current_version(base)
 
 
 def apply_remote(repo, token, branch="main", base: Path = BASE) -> tuple[str, str]:

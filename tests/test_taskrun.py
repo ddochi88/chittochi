@@ -337,3 +337,17 @@ async def test_keypad_rings_and_logs_time_from_found():
     assert rings == [1]  # 비밀번호 창이 뜨면 소리
     assert any("비밀번호 창까지" in line and "초" in line for line in runner.lines)
     assert any("■ Add to cart" in line and "(+" in line for line in runner.lines)  # 단계별 걸린 시간
+
+
+async def test_runner_keeps_values_for_purchase_history():
+    runner, *_ = make_runner(FakeSite(["in_stock"]))
+    assert await runner.run() == "complete"
+    assert runner.order == "ORDER-1" and runner.reason == ""
+    assert runner.reached == "order"
+    assert runner.found_to_pay is not None and runner.found_to_pay >= 0
+    assert runner.duration is not None and runner.duration >= runner.found_to_pay
+
+    runner, *_ = make_runner(FakeSite(["reserve"], checkout_error="옵션 선택이 필요한 상품"))
+    assert await runner.run() == "decline"
+    assert runner.reason == "옵션 선택이 필요한 상품"
+    assert runner.reached == "cart" and runner.found_to_pay is None

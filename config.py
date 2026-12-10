@@ -51,6 +51,7 @@ def load_config(path: Path) -> dict:
     data.setdefault("ai", {})  # 무료 로컬 AI(Ollama) 연결 설정 — ai.DEFAULTS 참고  # 켤 때 깃허브에서 새 버전 확인·적용
     data.setdefault("extensions", [])  # 봇의 모든 Chrome 창에 설치할 확장 프로그램 폴더
     data.setdefault("clean_interval_hours", DEFAULT_CLEAN_HOURS)  # 창 데이터 정리 주기
+    data.setdefault("stealth", True)  # 자동화 흔적 줄이기 (stealth.py)
     sites = data.setdefault("sites", {})
     for key in SITES:  # 새로 지원하게 된 사이트는 빈 목록으로 추가
         sites.setdefault(key, copy.deepcopy(DEFAULT_CONFIG["sites"]["playshop"]))

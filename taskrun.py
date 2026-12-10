@@ -52,6 +52,12 @@ class TaskRunner:
         self.payment, self.clock, self.sleep = payment, clock, sleep
         self.lines: list[str] = []
         self.result = "stopped"
+        # 구매 기록(history.csv)에 남기는 값
+        self.reason = ""  # Decline 이유
+        self.order = ""  # 주문번호 (Complete)
+        self.reached = ""  # 가장 멀리 간 진행 단계 (check/login/monitor/cart/order)
+        self.found_to_pay = None  # 재고 발견 → 비밀번호 창(또는 직접 결제 화면)까지 걸린 초
+        self.started_at = self.ended_at = None  # time.monotonic()
         self.pending: set = set()  # 보내는 중인 알림
 
     @property
@@ -67,13 +73,25 @@ class TaskRunner:
     def say(self, text: str) -> None:
         self.lines.append(f"[{self.clock():%Y-%m-%d %H:%M:%S}] {text}")
 
+    @property
+    def duration(self) -> float | None:
+        """Task 시작부터 끝(Complete/Decline/정지)까지 걸린 초. 아직 안 끝났으면 지금까지."""
+        if self.started_at is None:
+            return None
+        return (self.ended_at or time.monotonic()) - self.started_at
+
     def stage(self, key: str, note: str = "") -> None:
+        if key in ACTIVE_STAGES:
+            self.reached = key
+        elif self.ended_at is None:
+            self.ended_at = time.monotonic()
         self.on_stage(key, note)
         took = f" (+{time.monotonic() - self.found_at:.2f}초)" if self.found_at is not None else ""
         self.say(f"■ {STAGES[key]}" + (f" — {note}" if note else "") + took)
 
     async def run(self) -> str:
         """'complete' / 'decline'을 돌려줍니다. 정지하면 CancelledError가 그대로 올라갑니다."""
+        self.started_at = time.monotonic()
         self.say(f"Task 시작: {self.title}\n링크: {self.task['url']}")
         try:
             page = await self.open_page()
@@ -114,6 +132,9 @@ class TaskRunner:
                 self.stage("order", "결제 직접 진행 대기")
                 self.notify(f"🛒 {self.title}: 결제 화면을 띄웠습니다. 결제수단을 고르고 '결제하기'를 직접 눌러 주세요.")
                 await (self.show or self.reveal)(pay_page)
+                if self.found_at is not None:
+                    self.found_to_pay = time.monotonic() - self.found_at
+                    self.say(f"재고 발견 → 결제 화면까지 {self.found_to_pay:.2f}초")
             else:
                 # 스토어가 자기 결제 방식(예: 무신사페이)을 가지면 그걸, 아니면 네이버페이 공통 흐름을 씁니다
                 place_order = getattr(self.checker, "place_order", None) or self.payment.place_order
@@ -125,15 +146,18 @@ class TaskRunner:
                 if self.on_keypad:
                     self.on_keypad()
                 if self.found_at is not None:
-                    self.say(f"재고 발견 → {pay_name} 비밀번호 창까지 {time.monotonic() - self.found_at:.2f}초")
+                    self.found_to_pay = time.monotonic() - self.found_at
+                    self.say(f"재고 발견 → {pay_name} 비밀번호 창까지 {self.found_to_pay:.2f}초")
             result, detail = await self.payment.wait_result(keypad.context, self.checker.order_done)
             if result != "complete":
                 raise Decline(detail)
+            self.order = detail or ""
             self.stage("complete", f"주문번호 {detail}" if detail else "")
             if self.on_complete:
                 await self.on_complete(detail)
             self.result = "complete"
         except Decline as reason:
+            self.reason = str(reason)
             self.stage("decline", str(reason))
             await self.notifier.send(f"❌ Decline: {self.title}\n이유: {reason}\n{self.task['url']}")
             self.result = "decline"
@@ -141,7 +165,8 @@ class TaskRunner:
             self.stage("stopped")
             raise
         except Exception as error:
-            self.stage("decline", f"오류 {type(error).__name__} {first_line(error)}")
+            self.reason = f"오류 {type(error).__name__} {first_line(error)}".strip()
+            self.stage("decline", self.reason)
             await self.notifier.send(f"❌ Decline: {self.title}\n오류: {type(error).__name__}")
             self.result = "decline"
         if self.pending:  # 백그라운드로 보내던 알림이 끝나길 잠깐 기다립니다 (결제는 이미 끝남)

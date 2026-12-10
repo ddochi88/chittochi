@@ -39,6 +39,17 @@ LOAD_TIMEOUT_MS = 15000
 CHECK_TRIES = 20
 CHECK_STEP_MS = 150
 POPUP_TIMEOUT_MS = 20000
+PAY_ORIGIN = "https://pay.musinsapayments.com"
+# 결제 서버에 미리 연결(DNS·TLS)해 둡니다. 같은 크롬의 연결을 결제 팝업이 그대로 이어 씁니다.
+PRECONNECT_JS = r"""(origin) => {
+  if (document.querySelector('link[data-chittochi-preconnect]')) return;
+  for (const rel of ['dns-prefetch', 'preconnect']) {
+    const link = document.createElement('link');
+    link.rel = rel; link.href = origin; link.crossOrigin = 'anonymous';
+    link.setAttribute('data-chittochi-preconnect', '1');
+    (document.head || document.documentElement).appendChild(link);
+  }
+}"""
 
 # 상품 구매 영역의 신호를 한 번에 읽습니다
 STATE_JS = r"""() => {
@@ -160,7 +171,12 @@ async def pick(page, level: int, name: str, note=None) -> str:
     await page.locator(f"{OPTION_ITEM}:visible").nth(position).click(timeout=3000)
     if note:
         note(f"옵션 '{name}' 선택")
-    await page.wait_for_timeout(250)
+    try:  # 고른 이름이 칸에 나타나면 바로 다음으로 (예전엔 0.25초 고정 대기)
+        await page.wait_for_function(
+            "([sel, name]) => { const b = document.querySelector(sel); return b && b.innerText.trim() === name; }",
+            arg=[LEVEL.format(level), name], timeout=1000, polling=30)
+    except Exception:
+        pass
     return "ok"
 
 
@@ -291,6 +307,14 @@ async def login(page, user_id: str, password: str, log=None) -> str:
 
 # ── 결제 ────────────────────────────────────────────────────────
 
+async def preconnect(page) -> None:
+    """결제 서버 연결을 미리 열어 둡니다 (실패해도 결제 흐름에는 영향 없음)."""
+    try:
+        await page.evaluate(PRECONNECT_JS, PAY_ORIGIN)
+    except Exception:
+        pass
+
+
 async def choose_options(page, size: str, note) -> None:
     """옵션 칸(1~2단)에서 옵션을 고릅니다. 사이즈 칸: 'L' 또는 '색상/사이즈' (예: 그레이/XL)."""
     from checkout import Decline
@@ -331,6 +355,7 @@ async def start_checkout(page, task: dict | None = None, log=None):
         if log:
             log(f"무신사: {msg}")
 
+    await preconnect(page)  # 구매하기 → 주문서 → 결제하기까지 약 1.5초: 그동안 결제 서버 연결을 끝내 둠
     await choose_options(page, (task or {}).get("size", ""), note)
     buy = page.locator(f"{BUY_BUTTON}:visible").first
     try:
@@ -354,10 +379,16 @@ async def start_checkout(page, task: dict | None = None, log=None):
         raise Decline("주문서에서 무신사페이 결제수단을 찾지 못했습니다")
     if await method.get_attribute("aria-checked") != "true":
         await method.click(timeout=5000)
-        await page.wait_for_timeout(300)
+        try:  # 선택되면 바로 다음으로 (예전엔 0.3초 고정 대기)
+            await page.wait_for_function(
+                "(sel) => { const m = document.querySelector(sel); return m && m.getAttribute('aria-checked') === 'true'; }",
+                arg=MPAY_METHOD, timeout=2000, polling=30)
+        except Exception:
+            pass
     if await method.get_attribute("aria-checked") != "true":
         raise Decline("무신사페이를 결제수단으로 고르지 못했습니다")
     note("무신사페이 선택됨")
+    await preconnect(page)  # 주문서는 새 페이지라 한 번 더 (이미 열린 연결은 그대로 씀)
     return page
 
 
@@ -384,10 +415,11 @@ async def place_order(page):
     except Exception:
         reason = alerts[-1] if alerts else "무신사페이 결제창이 열리지 않았습니다"
         raise Decline(f"결제하기 실패: {reason}")
-    for _ in range(int(POPUP_TIMEOUT_MS / 200)):  # about:blank → pay.musinsapayments.com 으로 바뀌길 기다림
-        if PAY_HOST in (urlparse(popup.url).hostname or ""):
-            break
-        await popup.wait_for_timeout(200)
+    try:  # about:blank → pay.musinsapayments.com 으로 바뀌는 순간 바로 (예전엔 0.2초 간격 확인)
+        await popup.wait_for_url(lambda url: PAY_HOST in (urlparse(url).hostname or ""),
+                                 wait_until="commit", timeout=POPUP_TIMEOUT_MS)
+    except Exception:
+        pass
     try:
         await popup.wait_for_load_state("domcontentloaded", timeout=LOAD_TIMEOUT_MS)
     except Exception:

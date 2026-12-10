@@ -3,6 +3,7 @@
 **계정 하나 = Chrome 창 하나 = Task 하나.** Task마다 자기 계정 창을 화면 밖(보이지 않게)에 띄워
 로그인 → 감시 → Add to cart → Processing order까지 자동으로 진행하고,
 **네이버페이 비밀번호 키패드가 뜨면 그 창만 화면에 띄워 사용자가 직접 입력**합니다.
+(Setting → `결제 확장 자동 켜기`에 간편비밀번호를 넣어 두면, 사용자가 설치한 확장 프로그램(easyPay)이 대신 입력합니다.)
 결과는 Complete / Decline으로 표시하고 디스코드로 알립니다.
 
 ## 범위
@@ -19,6 +20,7 @@
 **Setting → 업데이트**에 저장소(예: `ddochi88/chittochi`)와 깃허브 토큰(비공개 저장소일 때, Contents 읽기 전용)을 넣고 `저장`.
 켤 때마다 저장소의 `VERSION`을 확인해 더 높으면 자동으로 받아 적용하고 다시 시작합니다. `지금 확인`으로 바로 확인할 수도 있습니다.
 Task·계정·프록시·웹훅·로그인 정보·로그·`.venv`는 그대로이고, 이전 프로그램 파일은 `_backup/v버전/`에 남습니다.
+새 버전에서 없어진 `.py` 파일은 지웁니다. 업데이트가 잘못됐으면 `이전 버전으로`로 되돌릴 수 있습니다 (자동 업데이트는 꺼짐).
 실행 중인 Task가 있으면 업데이트하지 않습니다. 버전은 `VERSION` 파일, 바뀐 내용은 `CHANGELOG.md`.
 
 ## AI 연결 (무료, 선택)
@@ -26,6 +28,17 @@ Task·계정·프록시·웹훅·로그인 정보·로그·`.venv`는 그대로�
 [Ollama](https://ollama.com)를 설치하고 명령 프롬프트에서 `ollama pull qwen3:4b`(약 2.5GB) → Setting → **AI 연결**에서 `사용` 체크 → `연결 테스트`.
 PC 안에서 돌아서 요금이 없고 데이터가 밖으로 나가지 않습니다. 그래픽카드가 없으면 답 하나에 몇 초~수십 초 걸리므로,
 감시·결제 속도에는 쓰지 않고 막혔을 때의 도우미로만 씁니다. 보안문자(CAPTCHA) 풀기에는 쓰지 않습니다.
+
+## 웹 화면 (Streamlit)
+
+`치또치_웹.bat`을 실행하면 브라우저에 http://localhost:8501 이 열립니다. (`--server.address 127.0.0.1`이라 이 PC에서만 접속됨)
+상품 URL·아이디·패스워드·구매 희망 시간을 넣고 `+ 생성` → Task 표에서 진행 상황을 봅니다. 엔진·설정 파일은 Tkinter 화면과 같으니 **둘을 동시에 켜지 마세요.**
+직접 실행: `.venv\Scripts\python.exe -m streamlit run app.py --server.address 127.0.0.1`
+
+## Stealth
+
+`stealth.py`가 봇이 띄우는 모든 Chrome 창에서 Playwright의 자동화 표시(자동화 제어 안내줄, navigator.webdriver, HeadlessChrome UA)를 일반 Chrome처럼 맞춥니다.
+웹 화면 사이드바에서 끄고 켤 수 있습니다(`config.json`의 `"stealth"`). 보안문자(CAPTCHA)는 우회하지 않습니다.
 
 ## 실행
 
@@ -64,10 +77,12 @@ PC 안에서 돌아서 요금이 없고 데이터가 밖으로 나가지 않습�
 | 창 | 화면 밖에서 진행(팝업 포함), 키패드 단계에서만 화면에 나타남 |
 | 알림 | Task 웹훅: 재고 발견·발매 알림·키패드 입력 요청·Decline·연속 실패 / 구매 웹훅: Complete |
 | 로그 | Task가 끝나면 `logs/tasks/날짜/시각_스토어_계정_상품_결과.log`로 저장, 그 밖은 `logs/날짜.log` |
+| 구매 기록 | Task 결과 한 줄씩 `logs/history.csv`. Tasks → `📊 기록`에서 스토어별 성공률·결제창까지 걸린 시간·최근 기록 |
 
 ## 포함하지 않는 것
 
-- 봇 자체의 네이버페이 비밀번호(보안 키패드) 입력 — 사용자가 직접 입력하거나, 사용자가 설치한 확장 프로그램이 처리
+- 봇 코드가 직접 키패드를 누르는 것 — 사용자가 직접 입력하거나, 사용자가 설치한 확장 프로그램(easyPay)이 처리합니다.
+  `결제 확장 자동 켜기`에 간편비밀번호를 저장하면 봇은 그 값을 확장 프로그램 설정에 써 넣기만 합니다
 - PlayShop 옵션 자동 선택 — 옵션 상품은 Decline (Tune은 사이즈 지원)
 - 네이버페이 외 결제 수단
 - 30초보다 짧은 확인 주기
@@ -78,10 +93,16 @@ PC 안에서 돌아서 요금이 없고 데이터가 밖으로 나가지 않습�
 |---|---|
 | `sysinfo.py` | 상단 상태줄 값: CPU, 봇+Chrome 메모리, 네이버 서버 시각과의 차이 |
 | `ai.py` | 무료 로컬 AI(Ollama) 연결: Decline 원인 설명, 상품 페이지 판별·버튼 도우미(결제 화면 제외), New Task 정보 채우기 |
-| `updater.py` | 깃허브 저장소에서 새 버전 확인·적용 (사용자 데이터 보존, `_backup`에 이전 버전) |
+| `updater.py` | 깃허브 저장소에서 새 버전 확인·적용·이전 버전으로 되돌리기 (사용자 데이터 보존, `_backup`에 이전 버전) |
+| `history.py` | 구매 기록 `logs/history.csv` 쓰기·읽기·스토어별 요약 |
 | `VERSION`, `CHANGELOG.md` | 버전 번호(업데이트 기준), 바뀐 내용 |
 | `내크롬_연결모드.bat` | 치또치가 붙을 수 있는 크롬 켜기 (디버깅 포트 127.0.0.1:9222, 전용 프로필) |
-| `ui.py` | 화면 (아이콘 메뉴 Tasks·Account·Setting, Create/Edit Task·Add Group 창) |
+| `app.py` | 웹 화면 (Streamlit): 새 Task·Task 표·설정·구매 기록 |
+| `stealth.py` | 자동화 흔적 줄이기 (실행 옵션·페이지 스크립트) |
+| `ui.py` | 화면 뼈대: 실행 시작점, 아이콘 메뉴, 상단 상태줄, 엔진 메시지 처리 |
+| `ui_common.py` | 화면 공통: 테마·색·글꼴, 표시 문구, 위젯 도우미, Dialog |
+| `ui_tasks.py` · `ui_accounts.py` · `ui_proxies.py` · `ui_settings.py` | Tasks(Create/Edit Task·Add Group·재고 보기) · Account · Proxy · Setting 화면 |
+| `ui_history.py` | 구매 기록 창 |
 | `engine.py` | 계정 창(화면 밖/화면) 관리, 로그인 상태 추적, Task 시작·정지·로그 저장, 네이버 로그인 쿠키 저장·연결 |
 | `taskrun.py` | Task 하나의 단계 진행 (로그인 → 감시 → Add to cart → Processing order → Complete/Decline), 발매 알림 |
 | `checkout.py` | 네이버페이 공통: 주문창 열기, `결제하기`, 키패드 찾기, 완료/실패 판별 |
@@ -107,5 +128,5 @@ PC 안에서 돌아서 요금이 없고 데이터가 밖으로 나가지 않습�
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-설정·알림·발매 시간 계산·로그·계정·Task 단계 흐름(가짜 페이지)·네이버페이 결과 판별·계정 창/Task 관리·PlayShop·Tune 판별 단위 테스트.
+설정·알림·발매 시간 계산·로그·계정·Task 단계 흐름(가짜 페이지)·네이버페이 결과 판별·계정 창/Task 관리·스토어별(PlayShop·Tune·Kasina·무신사·KREAM) 판별·업데이트·구매 기록 단위 테스트.
 실제 사이트·결제는 테스트하지 않습니다.

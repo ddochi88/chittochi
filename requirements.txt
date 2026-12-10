@@ -1,5 +1,6 @@
 # 실행에 필요
 playwright==1.65.2
+streamlit==1.68.0  # 웹 화면 (app.py)
 # 테스트에만 필요
 pytest==9.2.0
 pytest-asyncio==1.5.0
