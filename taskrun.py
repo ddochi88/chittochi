@@ -1,0 +1,223 @@
+"""Task 하나 실행 — 계정 창(Chrome) 하나 = Task 하나
+
+단계: 로그인 → 감시 → Add to cart → Processing order → Complete / Decline
+- 창은 화면 밖에 띄워 보이지 않게 진행합니다.
+- 네이버페이 비밀번호 키패드가 뜨면 그 창을 화면 안으로 가져와 사용자가 직접 입력합니다.
+- 진행 기록은 모아 두었다가 Task가 끝나면 파일로 저장합니다. (engine이 저장)
+"""
+
+import asyncio
+import random
+from datetime import datetime
+
+import checkout
+import config as cfg
+import release as rel
+from checkout import Decline
+from monitor import JITTER_SECONDS, PAGE_TIMEOUT_MS, RETRY_CODES, STATE_NAMES, backoff_wait, first_line
+
+STAGES = {
+    "idle": "대기", "check": "로그인 확인", "login": "로그인", "monitor": "Searching for product",
+    "cart": "Add to cart", "order": "Processing order",
+    "complete": "Complete", "decline": "Decline", "stopped": "정지",
+}
+ACTIVE_STAGES = ("check", "login", "monitor", "cart", "order")
+FAILURE_ALERT = 3
+# 발매 시각 앞뒤로는 아주 짧은 간격으로 집중 확인합니다 (발매 30초 전 ~ 2분 후, 1.5초 간격)
+BURST_BEFORE_S, BURST_AFTER_S, BURST_INTERVAL_S = 30, 120, 1.5
+FOUND = ("in_stock", "reserve")
+MANUAL_LOGIN_TIMEOUT_S = 300  # 직접 로그인을 기다리는 최대 시간 (5분)
+MANUAL_LOGIN_STEP_S = 3
+
+
+class TaskRunner:
+    def __init__(self, task: dict, site: dict, account: dict, *, open_page, reveal, checker, notifier,
+                 on_stage, show=None, on_found=None, on_complete=None, payment=checkout,
+                 clock=datetime.now, sleep=asyncio.sleep):
+        """task: 상품 정보(+site 키) / site: config의 사이트 설정 / account: {'id', 'password'}
+        open_page(): 이 Task의 계정 창에서 새 탭을 여는 비동기 함수
+        reveal(page): 창을 화면에 띄우는 비동기 함수 (키패드 입력용)
+        show(page): 창을 보통 크기로 화면에 띄우는 함수 (직접 로그인용) — 없으면 직접 로그인 생략
+        on_stage(단계, 메모): 화면에 단계를 알림 / on_found(): 재고 발견 / on_complete(주문번호): 결제 성공"""
+        self.task, self.site, self.account = task, site, account
+        self.open_page, self.reveal, self.show = open_page, reveal, show
+        self.checker, self.notifier = checker, notifier
+        self.on_stage, self.on_found, self.on_complete = on_stage, on_found, on_complete
+        self.payment, self.clock, self.sleep = payment, clock, sleep
+        self.lines: list[str] = []
+        self.result = "stopped"
+        self.pending: set = set()  # 보내는 중인 알림
+
+    @property
+    def title(self) -> str:
+        return f"[{cfg.site_title(self.task['site'])}] {self.task['name']} · {self.account['id']}"
+
+    def notify(self, text: str) -> None:
+        """웹훅을 백그라운드로 보냅니다. (결제 진행을 멈추지 않음)"""
+        job = asyncio.ensure_future(self.notifier.send(text))
+        self.pending.add(job)
+        job.add_done_callback(self.pending.discard)
+
+    def say(self, text: str) -> None:
+        self.lines.append(f"[{self.clock():%Y-%m-%d %H:%M:%S}] {text}")
+
+    def stage(self, key: str, note: str = "") -> None:
+        self.on_stage(key, note)
+        self.say(f"■ {STAGES[key]}" + (f" — {note}" if note else ""))
+
+    async def run(self) -> str:
+        """'complete' / 'decline'을 돌려줍니다. 정지하면 CancelledError가 그대로 올라갑니다."""
+        self.say(f"Task 시작: {self.title}\n링크: {self.task['url']}")
+        try:
+            page = await self.open_page()
+            self.stage("check")
+            # 상품 페이지부터 엽니다. 로그인이 유지되어 있으면 로그인 과정 없이 바로 감시로 넘어갑니다.
+            first = await self.check(page)
+            if await self.checker.login_state(page) == "in":
+                self.say("이미 로그인되어 있어 로그인 과정을 건너뜁니다 — 바로 Searching for product")
+            else:
+                self.stage("login")
+                self.say("로그인되어 있지 않아 로그인합니다")
+                state = await self.checker.login(page, self.account["id"], self.account["password"], self.say)
+                if state != "in":
+                    # 자동 로그인이 안 되면 창을 띄워 직접 한 번 로그인하게 합니다.
+                    # (한 번 로그인하면 세션이 프로필에 저장돼 다음부터는 자동으로 넘어갑니다)
+                    state = await self.manual_login(page)
+                if state != "in":
+                    raise Decline("로그인 실패 — 창에서 직접 로그인해 주세요 (창이 떠 있는 동안 로그인하면 됩니다)")
+                first = None  # 로그인 페이지로 옮겨 갔으니 상품 페이지를 다시 엽니다
+                self.say("로그인 완료")
+            # 감시 시작 전에 미리 준비(예: 장바구니 비우기)를 해 둡니다 — 발견 후 결제 경로를 더 빠르게.
+            prepare = getattr(self.checker, "prepare", None)
+            if prepare:
+                try:
+                    if await prepare(page, self.say):
+                        first = None  # 준비 중 페이지를 옮겼으면 상품 페이지를 다시 확인
+                except Exception as error:
+                    self.say(f"준비 단계 건너뜀 ({type(error).__name__})")
+            self.stage("monitor")
+            await self.watch(page, first)
+            self.stage("cart")
+            pay_page = await self.checker.start_checkout(page, self.task, self.say)
+            self.stage("order")
+            keypad = await self.payment.place_order(pay_page)
+            self.stage("order", "키패드 입력 대기")
+            self.notify(f"🔐 {self.title}: 네이버페이 비밀번호 키패드가 떴습니다. 직접 입력해 주세요.")
+            await self.reveal(keypad)
+            result, detail = await self.payment.wait_result(keypad.context, self.checker.order_done)
+            if result != "complete":
+                raise Decline(detail)
+            self.stage("complete", f"주문번호 {detail}" if detail else "")
+            if self.on_complete:
+                await self.on_complete(detail)
+            self.result = "complete"
+        except Decline as reason:
+            self.stage("decline", str(reason))
+            await self.notifier.send(f"❌ Decline: {self.title}\n이유: {reason}\n{self.task['url']}")
+            self.result = "decline"
+        except asyncio.CancelledError:
+            self.stage("stopped")
+            raise
+        except Exception as error:
+            self.stage("decline", f"오류 {type(error).__name__} {first_line(error)}")
+            await self.notifier.send(f"❌ Decline: {self.title}\n오류: {type(error).__name__}")
+            self.result = "decline"
+        if self.pending:  # 백그라운드로 보내던 알림이 끝나길 잠깐 기다립니다 (결제는 이미 끝남)
+            await asyncio.wait(set(self.pending), timeout=10)
+        return self.result
+
+    async def manual_login(self, page) -> str:
+        """자동 로그인이 안 될 때 창을 화면에 띄워 사용자가 직접 로그인하게 합니다.
+        로그인(토큰/세션)이 확인되면 'in', 시간이 지나면 'out'을 돌려줍니다."""
+        if not self.show:
+            return "out"
+        self.stage("login", "직접 로그인 대기")
+        self.say("자동 로그인이 확인되지 않아 창을 띄웁니다 — 열린 창에서 직접 로그인해 주세요")
+        home = getattr(self.checker, "HOME_URL", None)
+        if home:
+            try:
+                await page.goto(home, wait_until="domcontentloaded")
+            except Exception:
+                pass
+        try:
+            await self.show(page)
+        except Exception as error:
+            self.say(f"창을 띄우지 못했습니다 ({type(error).__name__})")
+            return "out"
+        await self.notifier.send(
+            f"🔐 {self.title}: 자동 로그인이 안 돼 창을 띄웠습니다. "
+            f"화면에 뜬 창에서 직접 로그인해 주세요. (최대 {MANUAL_LOGIN_TIMEOUT_S // 60}분 대기)")
+        waited = 0
+        while waited < MANUAL_LOGIN_TIMEOUT_S:
+            await self.sleep(MANUAL_LOGIN_STEP_S)
+            waited += MANUAL_LOGIN_STEP_S
+            try:
+                if await self.checker.login_state(page) == "in":
+                    self.say("직접 로그인 확인 — 계속 진행합니다")
+                    return "in"
+            except Exception:
+                pass
+        self.say("직접 로그인 대기 시간이 지났습니다")
+        return "out"
+
+    async def watch(self, page, first: str | None = None) -> None:
+        """구매 가능해질 때까지 상품 페이지를 확인합니다. first: 이미 열어 둔 상품 페이지의 판별 결과"""
+        interval = cfg.interval_for(self.site, self.task)
+        release = rel.parse_release(self.task.get("release_at", ""))
+        failures, reminded = 0, set()
+        while True:
+            if release:
+                await self.remind(release, reminded)
+            status, first = (first, None) if first else (await self.check(page), None)
+            self.say(f"Searching: {STATE_NAMES[status]}")
+            if status in FOUND:
+                if self.on_found:
+                    self.on_found()
+                # 알림은 기다리지 않고 보냅니다 (결제 진행이 웹훅 전송을 기다리지 않게)
+                self.notify(f"🔔 {STATE_NAMES[status]}: {self.title}\n결제를 진행합니다.\n{self.task['url']}")
+                return
+            failures = failures + 1 if status == "unknown" else 0
+            if failures == FAILURE_ALERT:
+                await self.notifier.send(f"⚠️ {self.title}: {FAILURE_ALERT}번 연속 확인 실패\n{self.task['url']}")
+            wait = backoff_wait(interval, failures) + random.uniform(0, JITTER_SECONDS)
+            upcoming = rel.next_time(release, reminded) if release else None
+            if upcoming:
+                until = (upcoming - self.clock()).total_seconds()
+                if 0 < until < wait:  # 10분 전·1분 전 알림과 발매 시각에 맞춰 깨어납니다
+                    wait = until
+            if release and -BURST_BEFORE_S <= (self.clock() - release).total_seconds() <= BURST_AFTER_S:
+                wait = min(wait, BURST_INTERVAL_S)  # 발매 직전·직후 집중 확인
+            await self.sleep(wait)
+
+    async def remind(self, release, reminded: set) -> None:
+        """발매 10분 전·1분 전 알림. (발매 시각에는 따로 알리지 않고 바로 확인합니다)"""
+        key, passed = rel.due_reminder(release, self.clock(), reminded)
+        reminded.update(passed)
+        if key and key != "release":
+            when = rel.time_left(release, self.clock())
+            self.say(f"발매 알림: {when}")
+            await self.notifier.send(f"⏰ {self.title}: {when} ({release:%m/%d %H:%M})\n{self.task['url']}")
+
+    async def check(self, page) -> str:
+        try:
+            # 응답이 오기 시작하면 바로 판별을 시작합니다 (판별 함수가 구매 버튼이 뜨길 기다림)
+            response = await page.goto(self.task["url"], wait_until="commit", timeout=PAGE_TIMEOUT_MS)
+        except Exception as error:
+            self.say(f"Searching: 접속 오류 ({type(error).__name__}) {first_line(error)}")
+            return "unknown"
+        code = response.status if response else 0
+        if code in RETRY_CODES:
+            # 사이트가 몰려 터진 상태 — 포기하지 않고 간격을 벌려 계속 두드립니다.
+            self.say(f"Searching: 접속 혼잡/제한({code}) — 멈추지 않고 재시도합니다")
+            return "unknown"
+        if code >= 400:
+            self.say(f"Searching: 응답 코드 {code}")
+            return "unknown"
+        try:
+            status = await self.checker.check(page)
+        except Exception as error:
+            self.say(f"Searching: 판별 오류 ({type(error).__name__}) {first_line(error)}")
+            return "unknown"
+        if status == "unknown":
+            self.say(f"Searching: 보이는 버튼 → {await self.checker.describe(page)}")
+        return status
