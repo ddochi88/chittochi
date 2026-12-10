@@ -2248,6 +2248,9 @@ class App:
                 self.update_done(*value)
             elif kind == "bell":
                 ring(BELL, self.root.bell)
+            elif kind == "keypad":  # 비밀번호 창이 떴음 → 소리 두 번 (바로 입력하도록)
+                ring(BELL, self.root.bell)
+                self.root.after(400, lambda: ring(BELL, self.root.bell))
             elif kind == "purchase":  # 결제 완료 → 빵빠레
                 fanfare(FANFARE, self.root.bell)
             elif kind == "webhook_test":

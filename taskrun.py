@@ -8,6 +8,7 @@
 
 import asyncio
 import random
+import time
 from datetime import datetime
 
 import ai
@@ -34,7 +35,7 @@ MANUAL_LOGIN_STEP_S = 3
 
 class TaskRunner:
     def __init__(self, task: dict, site: dict, account: dict, *, open_page, reveal, checker, notifier,
-                 on_stage, show=None, on_found=None, on_complete=None, payment=checkout,
+                 on_stage, show=None, on_found=None, on_complete=None, on_keypad=None, payment=checkout,
                  clock=datetime.now, sleep=asyncio.sleep):
         """task: 상품 정보(+site 키) / site: config의 사이트 설정 / account: {'id', 'password'}
         open_page(): 이 Task의 계정 창에서 새 탭을 여는 비동기 함수
@@ -46,6 +47,8 @@ class TaskRunner:
         self.last_code = 0  # 마지막 상품 페이지 응답 코드 (403/429면 간격을 늘림)
         self.checker, self.notifier = checker, notifier
         self.on_stage, self.on_found, self.on_complete = on_stage, on_found, on_complete
+        self.on_keypad = on_keypad  # 비밀번호 창(키패드)이 화면에 뜬 순간 (소리)
+        self.found_at = None  # 재고를 발견한 시각 (단계별 소요 시간 기록용)
         self.payment, self.clock, self.sleep = payment, clock, sleep
         self.lines: list[str] = []
         self.result = "stopped"
@@ -66,7 +69,8 @@ class TaskRunner:
 
     def stage(self, key: str, note: str = "") -> None:
         self.on_stage(key, note)
-        self.say(f"■ {STAGES[key]}" + (f" — {note}" if note else ""))
+        took = f" (+{time.monotonic() - self.found_at:.2f}초)" if self.found_at is not None else ""
+        self.say(f"■ {STAGES[key]}" + (f" — {note}" if note else "") + took)
 
     async def run(self) -> str:
         """'complete' / 'decline'을 돌려줍니다. 정지하면 CancelledError가 그대로 올라갑니다."""
@@ -118,6 +122,10 @@ class TaskRunner:
                 pay_name = getattr(self.checker, "PAY_NAME", "네이버페이")
                 self.notify(f"🔐 {self.title}: {pay_name} 비밀번호 키패드가 떴습니다. 직접 입력해 주세요.")
                 await self.reveal(keypad)
+                if self.on_keypad:
+                    self.on_keypad()
+                if self.found_at is not None:
+                    self.say(f"재고 발견 → {pay_name} 비밀번호 창까지 {time.monotonic() - self.found_at:.2f}초")
             result, detail = await self.payment.wait_result(keypad.context, self.checker.order_done)
             if result != "complete":
                 raise Decline(detail)
@@ -185,6 +193,7 @@ class TaskRunner:
             status, first = (first, None) if first else (await self.check(page), None)
             self.say(f"Searching: {STATE_NAMES[status]}")
             if status in FOUND:
+                self.found_at = time.monotonic()  # 여기서부터 단계마다 걸린 시간을 로그에 남깁니다
                 if self.on_found:
                     self.on_found()
                 # 알림은 기다리지 않고 보냅니다 (결제 진행이 웹훅 전송을 기다리지 않게)

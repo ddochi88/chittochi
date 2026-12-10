@@ -326,3 +326,14 @@ async def test_403_that_never_ends_stops_the_task():
     assert len(waits) == 9 and max(waits) < 30 * 8 + 6  # 10번째에서 멈춤, 최대 8배
     assert any("간격을 늘렸습니다" in text for text in runner.notifier.sent)
     assert any("멈췄습니다" in text for text in runner.notifier.sent)
+
+
+async def test_keypad_rings_and_logs_time_from_found():
+    site = FakeSite(["in_stock"])
+    runner, *_ = make_runner(site)
+    rings = []
+    runner.on_keypad = lambda: rings.append(1)
+    assert await runner.run() == "complete"
+    assert rings == [1]  # 비밀번호 창이 뜨면 소리
+    assert any("비밀번호 창까지" in line and "초" in line for line in runner.lines)
+    assert any("■ Add to cart" in line and "(+" in line for line in runner.lines)  # 단계별 걸린 시간

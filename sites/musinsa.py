@@ -186,7 +186,14 @@ async def check(page, task: dict | None = None) -> str:
                 for level, name in enumerate(names[:levels - 1]):  # 앞 단계(색상 등)를 먼저 고름
                     if await pick(page, level, name) == "sold":
                         return "sold_out"
-                options = await read_options(page, levels - 1, close=True)
+                wanted = names[levels - 1] if names else ""
+                options = await read_options(page, levels - 1)
+                position = next((i for i, o in enumerate(options) if wanted and o["name"] == wanted), None)
+                if position is not None and not options[position]["sold"]:
+                    # 살 수 있으면 열린 목록에서 바로 골라 둡니다 → 결제 단계에서 옵션 고르기를 건너뜀 (더 빠름)
+                    await page.locator(f"{OPTION_ITEM}:visible").nth(position).click(timeout=3000)
+                else:
+                    await page.locator(LEVEL.format(levels - 1)).first.click(timeout=2000)  # 목록 닫기
             except Decline:
                 raise
             except Exception:

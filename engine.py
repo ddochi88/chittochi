@@ -796,6 +796,7 @@ class Engine:
             reveal=show_mine if mine else window.reveal, show=show_mine if mine else window.present,
             checker=self.module(site_key), notifier=self.notifier, on_stage=on_stage,
             on_found=lambda: self.emit("bell", None), on_complete=complete,
+            on_keypad=lambda: self.emit("keypad", None),
         )
         if mine:
             runner.say("내 크롬 창에서 실행합니다 (프록시 없음)")
