@@ -15,7 +15,8 @@ import checkout
 import config as cfg
 import release as rel
 from checkout import Decline
-from monitor import JITTER_SECONDS, PAGE_TIMEOUT_MS, RETRY_CODES, STATE_NAMES, backoff_wait, first_line
+from monitor import (BLOCK_ALERT, BLOCK_STOP, JITTER_SECONDS, PAGE_TIMEOUT_MS, RETRY_CODES, SLOW_DOWN_CODES,
+                     STATE_NAMES, backoff_wait, block_wait, first_line)
 
 STAGES = {
     "idle": "대기", "check": "로그인 확인", "login": "로그인", "monitor": "Searching for product",
@@ -42,6 +43,7 @@ class TaskRunner:
         on_stage(단계, 메모): 화면에 단계를 알림 / on_found(): 재고 발견 / on_complete(주문번호): 결제 성공"""
         self.task, self.site, self.account = task, site, account
         self.open_page, self.reveal, self.show = open_page, reveal, show
+        self.last_code = 0  # 마지막 상품 페이지 응답 코드 (403/429면 간격을 늘림)
         self.checker, self.notifier = checker, notifier
         self.on_stage, self.on_found, self.on_complete = on_stage, on_found, on_complete
         self.payment, self.clock, self.sleep = payment, clock, sleep
@@ -176,7 +178,7 @@ class TaskRunner:
         """구매 가능해질 때까지 상품 페이지를 확인합니다. first: 이미 열어 둔 상품 페이지의 판별 결과"""
         interval = cfg.interval_for(self.site, self.task)
         release = rel.parse_release(self.task.get("release_at", ""))
-        failures, reminded = 0, set()
+        failures, blocked, reminded = 0, 0, set()
         while True:
             if release:
                 await self.remind(release, reminded)
@@ -189,15 +191,26 @@ class TaskRunner:
                 self.notify(f"🔔 {STATE_NAMES[status]}: {self.title}\n결제를 진행합니다.\n{self.task['url']}")
                 return
             failures = failures + 1 if status == "unknown" else 0
-            if failures == FAILURE_ALERT:
+            blocked = blocked + 1 if self.last_code in SLOW_DOWN_CODES else 0
+            if blocked == BLOCK_ALERT:
+                await self.notifier.send(f"🐢 {self.title}: 접속 거부({self.last_code})가 {blocked}번 이어져 "
+                                         f"확인 간격을 늘렸습니다\n{self.task['url']}")
+            if blocked >= BLOCK_STOP:
+                raise Decline(f"접속 거부({self.last_code})가 {blocked}번 이어져 멈췄습니다 — "
+                              "사이트가 이 접속을 막고 있습니다. 한동안(30분 이상) 쉬었다가 주기를 늘려 다시 시작해 주세요")
+            if failures == FAILURE_ALERT and not blocked:
                 await self.notifier.send(f"⚠️ {self.title}: {FAILURE_ALERT}번 연속 확인 실패\n{self.task['url']}")
-            wait = backoff_wait(interval, failures) + random.uniform(0, JITTER_SECONDS)
+            if blocked:
+                wait = block_wait(interval, blocked) + random.uniform(0, JITTER_SECONDS)
+                self.say(f"Searching: 접속 거부({self.last_code}) {blocked}번째 — {wait:.0f}초 뒤 다시 확인")
+            else:
+                wait = backoff_wait(interval, failures) + random.uniform(0, JITTER_SECONDS)
             upcoming = rel.next_time(release, reminded) if release else None
             if upcoming:
                 until = (upcoming - self.clock()).total_seconds()
                 if 0 < until < wait:  # 10분 전·1분 전 알림과 발매 시각에 맞춰 깨어납니다
                     wait = until
-            if release and -BURST_BEFORE_S <= (self.clock() - release).total_seconds() <= BURST_AFTER_S:
+            if not blocked and release and -BURST_BEFORE_S <= (self.clock() - release).total_seconds() <= BURST_AFTER_S:
                 wait = min(wait, BURST_INTERVAL_S)  # 발매 직전·직후 집중 확인
             await self.sleep(wait)
 
@@ -211,6 +224,7 @@ class TaskRunner:
             await self.notifier.send(f"⏰ {self.title}: {when} ({release:%m/%d %H:%M})\n{self.task['url']}")
 
     async def check(self, page) -> str:
+        self.last_code = 0
         try:
             # 응답이 오기 시작하면 바로 판별을 시작합니다 (판별 함수가 구매 버튼이 뜨길 기다림)
             response = await page.goto(self.task["url"], wait_until="commit", timeout=PAGE_TIMEOUT_MS)
@@ -218,6 +232,10 @@ class TaskRunner:
             self.say(f"Searching: 접속 오류 ({type(error).__name__}) {first_line(error)}")
             return "unknown"
         code = response.status if response else 0
+        self.last_code = code
+        if code in SLOW_DOWN_CODES:
+            self.say(f"Searching: 접속 거부({code}) — 너무 자주 접속했거나 사이트가 이 접속을 막았습니다. 간격을 늘립니다")
+            return "unknown"
         if code in RETRY_CODES:
             # 사이트가 몰려 터진 상태 — 포기하지 않고 간격을 벌려 계속 두드립니다.
             self.say(f"Searching: 접속 혼잡/제한({code}) — 멈추지 않고 재시도합니다")

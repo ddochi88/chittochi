@@ -156,7 +156,7 @@ async def test_busy_site_keeps_retrying_instead_of_declining():
 
     runner.open_page = open_busy
     assert await runner.run() == "complete"
-    assert any("접속 혼잡/제한(429)" in line for line in runner.lines)
+    assert any("접속 거부(429)" in line for line in runner.lines)
 
 
 async def test_release_time_shortens_wait():
@@ -297,3 +297,32 @@ async def test_manual_pay_store_shows_window_without_placing_order():
     assert len(shown) == 1 and revealed == []  # 키패드용이 아니라 보통 크기 창으로 띄움
     assert any("결제하기" in text and "직접" in text for text in runner.notifier.sent)
     assert completed == ["ORDER-1"]
+
+
+async def test_403_slows_down_from_the_first_time_and_skips_release_burst():
+    """403은 '너무 자주 접속함' 신호: 첫 번째부터 간격을 2배, 4배로 늘리고 발매 집중 확인(1.5초)도 하지 않습니다."""
+    task = {"id": "t", "site": "playshop", "name": "PS5", "url": URL, "release_at": "2026-12-01 10:00"}
+    runner, _, waits, *_ = make_runner(FakeSite(["in_stock"]), task=task)
+    runner.clock = lambda: datetime(2026, 12, 1, 10, 0, 5)  # 발매 직후 (평소엔 1.5초 간격)
+    page = FakePage([403, 403])
+
+    async def open_page():
+        return page
+
+    runner.open_page = open_page
+    assert await runner.run() == "complete"
+    assert 60 <= waits[0] < 66 and 120 <= waits[1] < 126  # 30초 × 2, × 4 (+ 흔들림 최대 5초)
+
+
+async def test_403_that_never_ends_stops_the_task():
+    runner, stages, waits, *_ = make_runner(FakeSite([]))
+    page = FakePage([403] * 20)
+
+    async def open_page():
+        return page
+
+    runner.open_page = open_page
+    assert await runner.run() == "decline"
+    assert len(waits) == 9 and max(waits) < 30 * 8 + 6  # 10번째에서 멈춤, 최대 8배
+    assert any("간격을 늘렸습니다" in text for text in runner.notifier.sent)
+    assert any("멈췄습니다" in text for text in runner.notifier.sent)

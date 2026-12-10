@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 
 APP_NAME = "치또치"
 APP_VERSION = "v" + (Path(__file__).parent / "VERSION").read_text(encoding="utf-8").strip()  # VERSION 파일이 기준 (깃허브 업데이트도 이걸 봄)
-MIN_INTERVAL = 10  # 최소 확인 주기(초). 더 짧으면 429(접속 제한) 위험 — 429가 나도 자동 backoff로 멈추진 않음
+MIN_INTERVAL = 30  # 최소 확인 주기(초). 더 짧으면 403/429(접속 거부·제한) 위험 — README의 "최소 30초"와 맞춤
 MAX_TASKS = 10  # 사이트를 통틀어 만들 수 있는 Task 수 (독립 Chrome 창 10개와 맞춤)
 DEFAULT_CLEAN_HOURS = 24  # 창 데이터(캐시·쿠키) 정리 주기
 # 지원 사이트 목록. 사이트를 추가할 때는 여기와 sites/<키>.py, config.json의 sites에 넣습니다.

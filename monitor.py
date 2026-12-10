@@ -17,6 +17,16 @@ BLOCK_CODES = RETRY_CODES  # 예전 이름 (taskrun 호환)
 MAX_BACKOFF = 8  # 실패가 이어질 때 주기를 최대 몇 배까지 늘릴지
 JITTER_SECONDS = 5  # 매번 같은 간격으로 접속하지 않도록 더하는 시간
 PAGE_TIMEOUT_MS = 30000
+# 403(접근 거부)·429(요청 너무 많음)는 '너무 자주 접속했다'는 사이트의 신호라서, 다른 실패와 달리
+# 첫 번째부터 바로 간격을 2배, 4배, 최대 8배로 늘리고 발매 집중 확인도 멈춥니다. 계속되면 Task를 멈춥니다.
+SLOW_DOWN_CODES = (403, 429)
+BLOCK_ALERT = 3   # 연속 몇 번째에 디스코드로 알릴지
+BLOCK_STOP = 10   # 연속 몇 번이면 Task를 멈출지 (계속 두드리면 차단이 더 길어짐)
+
+
+def block_wait(interval: int, blocked: int) -> float:
+    """403/429가 연속 blocked번: 2배, 4배, 최대 8배."""
+    return interval * min(2 ** blocked, MAX_BACKOFF)
 
 
 def backoff_wait(interval: int, failures: int) -> float:
