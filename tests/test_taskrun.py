@@ -240,3 +240,33 @@ def test_naver_hosts():
     assert checkout.PAY_BUTTON.search("결제하기") and checkout.PAY_BUTTON.search("12,000원 결제하기")
     assert checkout.PAY_BUTTON.search("동의하고 결제하기")  # 실제 네이버페이 화면의 버튼
     assert not checkout.PAY_BUTTON.search("결제하기 전 확인사항")
+
+
+class OwnPaySite(FakeSite):
+    """무신사처럼 자기 결제(무신사페이)와 사이즈별 재고 판별을 가진 스토어"""
+    PAY_NAME = "무신사페이"
+    CHECK_TAKES_TASK = True
+
+    def __init__(self, states):
+        super().__init__(states)
+        self.placed, self.seen_tasks = [], []
+
+    async def check(self, page, task=None):
+        self.seen_tasks.append(task)
+        return self.states.pop(0)
+
+    async def place_order(self, page):
+        self.placed.append(page)
+        return page
+
+
+async def test_store_with_own_payment_uses_it():
+    site = OwnPaySite(["in_stock"])
+    payment = FakePayment()
+    payment.place_order = None  # 네이버페이 공통 흐름을 쓰면 오류가 나도록
+    task = {"id": "t", "site": "musinsa", "name": "팬츠", "url": "https://www.musinsa.com/products/1", "size": "L"}
+    runner, stages, *_ = make_runner(site, payment, task)
+    assert await runner.run() == "complete"
+    assert len(site.placed) == 1
+    assert site.seen_tasks[0]["size"] == "L"
+    assert any("무신사페이" in text for text in runner.notifier.sent)

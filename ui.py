@@ -76,7 +76,6 @@ TASK_VIEW = {  # Task 단계 → (표시, 색 태그)
     "stopped": ("■ 정지", "idle"),
 }
 CHECKED, UNCHECKED = "☑", "☐"
-PAYMENTS = ("네이버페이",)  # 지금 지원하는 결제수단
 STATS = (  # Show Stats 칸: (키, 캡션, 숫자 색)
     ("total", "TOTAL", C["text"]), ("running", "RUNNING", C["info"]), ("monitor", "SEARCHING", C["info"]),
     ("checkout", "CHECKOUT", C["warn"]), ("complete", "COMPLETE", C["ok"]), ("decline", "DECLINE", C["bad"]),
@@ -917,19 +916,21 @@ class App:
         store_tag = []  # 스토어 칸 오른쪽 위의 도메인 표시
         store = field(inner, "스토어", lambda p: ttk.Combobox(p, values=titles, state="readonly", width=40),
                       tag=store_tag)
-        url = placeholder(field(inner, "상품 입력", lambda p: ttk.Entry(p), required=True, top=16), "상품 URL (https://…)")
+        url = placeholder(field(inner, "상품 입력", lambda p: ttk.Entry(p), required=True, top=16),
+                          "상품 URL (https://…) · 무신사는 상품번호만 넣어도 됩니다")
         size = placeholder(field(inner, "사이즈", lambda p: ttk.Entry(p), top=16,
-                                 hint="사이즈를 골라야 하는 상품(Tune 등)은 사이트에 보이는 글자 그대로 (예: 36, 270, M)"),
+                                 hint="사이트에 보이는 글자 그대로 (예: 36, 270, M). 무신사에서 옵션이 2단계면 '색상/사이즈' (예: Black/L)"),
                            "사이즈가 없는 상품이면 비워 두세요")
         name = placeholder(field(inner, "상품 이름", lambda p: ttk.Entry(p), top=16), "비우면 링크에서 자동으로 만듭니다")
-        payment = field(inner, "결제수단", lambda p: ttk.Combobox(p, values=PAYMENTS, state="readonly"), top=16)
-        payment.set(PAYMENTS[0])
+        payment = field(inner, "결제수단", lambda p: ttk.Combobox(p, state="readonly"), top=16)
         account = field(inner, "계정", lambda p: ttk.Combobox(p, state="readonly"), required=True, top=16,
                         hint="계정 하나 = Chrome 창 하나 = Task 하나. 이 계정 창에서 로그인부터 결제까지 진행합니다.")
         account_ids = {}  # 목록에 보이는 글자 → 아이디
 
         def store_changed(_e=None, keep=None):
             store_tag[0].configure(text=cfg.SITES[keys[store.get()]]["domain"])
+            payment.configure(values=[cfg.payment_of(keys[store.get()])])
+            payment.set(cfg.payment_of(keys[store.get()]))
             account_ids.clear()
             for a in self.accounts.get(keys[store.get()], []):
                 account_ids[f"{a['name']} ({a['id']})" if a.get("name") else a["id"]] = a["id"]
@@ -990,7 +991,8 @@ class App:
             proxy.set(LOCAL)
 
         def submit(_e=None):
-            site, link = keys[store.get()], field_value(url)
+            site = keys[store.get()]
+            link = cfg.normalize_product(site, field_value(url))
             if not cfg.is_product_url(site, link):
                 messagebox.showerror("확인", f"{store.get()}의 https 상품 링크를 입력해 주세요.\n"
                                            f"(예: https://{cfg.SITES[site]['domain']}/…)", parent=win)
@@ -1052,11 +1054,12 @@ class App:
 
     # ── Task 실행 ───────────────────────────────────────────────
 
-    def ready_to_run(self) -> bool:
+    def ready_to_run(self, task_ids=()) -> bool:
         if not self.apply_webhooks(require_monitor=True):
             self.show("settings")
             return False
-        if self.naver_state != "in":
+        needs_naver = any(cfg.payment_of(self.task_of(t)[0]) == "네이버페이" for t in task_ids)
+        if needs_naver and self.naver_state != "in":
             messagebox.showerror("확인", "Setting에서 네이버페이용 네이버 계정에 먼저 로그인해 주세요.")
             self.show("settings")
             return False
@@ -1065,7 +1068,7 @@ class App:
     def start_task(self, task_id, checked=True):
         if task_id in self.active:
             return
-        if checked and not self.ready_to_run():
+        if checked and not self.ready_to_run([task_id]):
             return
         site, _, product = self.task_of(task_id)
         task = {**copy.deepcopy(product), "site": site}
@@ -1087,7 +1090,7 @@ class App:
         if not targets:
             messagebox.showinfo("확인", "시작할 Task가 없습니다.")
             return
-        if not self.ready_to_run():
+        if not self.ready_to_run(targets):
             return
         for task_id in targets:
             self.start_task(task_id, checked=False)

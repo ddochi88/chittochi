@@ -1,0 +1,320 @@
+"""무신사(musinsa.com) 상품 상태·로그인 판별, 무신사페이 결제 진행
+
+무신사는 2025-10-01부터 네이버페이를 받지 않아 무신사페이로 결제합니다.
+2026-12 실제 화면(로그인한 계정, 결제 직전까지)으로 확인한 구조:
+- 상품 페이지 /products/<goodsNo>: 옵션 드롭다운 input[data-mds=DropdownTriggerInput]
+  (data-button-name='0사이즈', 2단 옵션이면 '0색상'·'1사이즈'처럼 번호가 붙음).
+  누르면 [data-mds=StaticDropdownMenuItem] 목록이 뜨고, 첫 줄이 옵션 이름, 품절이면 'M (품절)'.
+  고르면 SelectedOption__Title 에 이름이 나옴. 구매 버튼 button[data-button-name=구매하기].
+  __NEXT_DATA__ 의 props.pageProps.meta.data.goodsSaleType 은 판매 중일 때 'SALE'.
+- 로그인: /auth/login → member.one.musinsa.com/login. '통합계정 또는 이메일' / '비밀번호' 칸, 자동로그인 체크,
+  submit '로그인'. 로그인되면 app_atk 쿠키가 생기고 머리글에 '로그아웃'.
+- 구매하기 → /order/order-form (같은 탭). 결제수단 버튼 button#method-MPAY(role=radio, aria-checked),
+  맨 아래 '… 원 결제하기' 버튼.
+- 결제하기 → 'msspayPayWindow' 이름의 팝업(375x667)이 pay.musinsapayments.com/mps/payment/mpay/… 를 열고
+  거기서 무신사페이 6자리 비밀번호 키패드. 이 팝업을 화면에 띄워 사용자가 직접 입력합니다.
+
+주문 완료 화면은 실제로 결제하지 않아 아직 보지 못했습니다. 주소(/order/…complete 등)와 '주문 완료' 글자로 판별합니다.
+"""
+
+import re
+from urllib.parse import parse_qs, urlparse
+
+HOME_URL = "https://www.musinsa.com/"
+LOGIN_URL = "https://www.musinsa.com/auth/login?referer=https%3A%2F%2Fwww.musinsa.com%2F"
+HOSTS = ("www.musinsa.com", "musinsa.com")
+PAY_HOST = "musinsapayments.com"
+PAY_NAME = "무신사페이"
+CHECK_TAKES_TASK = True  # check(page, task): 고른 사이즈의 재고까지 봅니다
+
+DROPDOWN = 'input[data-mds="DropdownTriggerInput"]'
+OPTION_ITEM = '[data-mds="StaticDropdownMenuItem"]'
+BUY_BUTTON = 'button[data-button-name="구매하기"]'
+MPAY_METHOD = "#method-MPAY"
+PAY_NOW = re.compile(r"결제하기\s*$")
+SOLD_TEXT = re.compile(r"품절|sold\s*out|재입고\s*알림", re.I)
+LOAD_TIMEOUT_MS = 15000
+CHECK_TRIES = 20
+CHECK_STEP_MS = 150
+POPUP_TIMEOUT_MS = 20000
+
+# 상품 구매 영역의 신호를 한 번에 읽습니다
+STATE_JS = r"""() => {
+  let saleType = null;
+  try {
+    const d = JSON.parse(document.getElementById('__NEXT_DATA__').textContent).props.pageProps.meta.data;
+    saleType = d.goodsSaleType || null;
+  } catch (e) {}
+  const buy = [...document.querySelectorAll('button[data-button-name="구매하기"]')].find(b => b.offsetParent);
+  const dropdowns = [...document.querySelectorAll('input[data-mds="DropdownTriggerInput"]')]
+    .filter(i => /^\d/.test(i.getAttribute('data-button-name') || '')).length;
+  const area = (buy && buy.closest('div[class]') && buy.closest('div[class]').parentElement) || document.body;
+  return {saleType, buy: !!buy, buyOn: !!buy && !buy.disabled, buyText: buy ? buy.innerText.trim() : '',
+          dropdowns, soldText: /품절|재입고 알림/.test((area.innerText || '').slice(0, 3000))};
+}"""
+
+OPTIONS_JS = r"""() => [...document.querySelectorAll('[data-mds="StaticDropdownMenuItem"]')]
+  .filter(e => e.offsetParent)
+  .map(e => {
+    const first = (e.innerText || '').trim().split('\n')[0].trim();
+    const sold = /\(품절\)|품절/.test(e.innerText || '');
+    return {name: first.replace(/\s*\(품절\)\s*$/, '').trim(), sold};
+  })"""
+
+
+def option_names(size: str) -> list[str]:
+    """Task의 사이즈 칸 → 고를 옵션 이름들. 2단 옵션은 '색상/사이즈' (예: 'Black/L')."""
+    return [part.strip() for part in (size or "").split("/") if part.strip()]
+
+
+def classify(signals: dict, options: list[dict] | None, wanted: str = "") -> str:
+    """signals: STATE_JS 결과 / options: 첫 드롭다운의 옵션 목록 (없으면 None) / wanted: 고를 첫 옵션 이름"""
+    if not signals:
+        return "unknown"
+    if signals.get("saleType") not in (None, "SALE") and not signals.get("buyOn"):
+        return "sold_out"
+    if not signals.get("buy"):
+        return "sold_out" if signals.get("soldText") else "unknown"
+    if options:
+        if wanted:
+            match = next((o for o in options if o["name"] == wanted), None)
+            if match is None:
+                return "unknown"  # 아직 옵션이 안 열렸거나 이름이 다름 — start_checkout에서 자세히 알려 줌
+            return "sold_out" if match["sold"] else "in_stock"
+        return "in_stock" if any(not o["sold"] for o in options) else "sold_out"
+    if SOLD_TEXT.search(signals.get("buyText", "")):
+        return "sold_out"
+    return "in_stock" if signals.get("buyOn") else "sold_out"
+
+
+async def read_options(page, index: int = 0) -> list[dict]:
+    """index번째 드롭다운을 열어 옵션 목록을 읽습니다. (열어 둔 채로 둡니다)"""
+    trigger = page.locator(DROPDOWN).nth(index)
+    await trigger.scroll_into_view_if_needed(timeout=3000)
+    await trigger.click(timeout=3000)
+    for _ in range(10):
+        options = await page.evaluate(OPTIONS_JS)
+        if options:
+            return options
+        await page.wait_for_timeout(100)
+    return []
+
+
+async def check(page, task: dict | None = None) -> str:
+    """구매 버튼이 뜨면 판별합니다. 사이즈를 넣은 Task는 그 사이즈의 품절 여부까지 봅니다."""
+    try:
+        await page.locator(f"{BUY_BUTTON}, {DROPDOWN}").first.wait_for(timeout=LOAD_TIMEOUT_MS)
+    except Exception:
+        pass
+    wanted = (option_names((task or {}).get("size", "")) or [""])[0]
+    for _ in range(CHECK_TRIES):
+        signals = await page.evaluate(STATE_JS)
+        options = None
+        if signals.get("dropdowns") and signals.get("buy"):
+            try:
+                options = await read_options(page)
+                await page.keyboard.press("Escape")
+            except Exception:
+                options = None
+        state = classify(signals, options, wanted)
+        if state != "unknown":
+            return state
+        await page.wait_for_timeout(CHECK_STEP_MS)
+    return "unknown"
+
+
+async def describe(page) -> str:
+    signals = await page.evaluate(STATE_JS)
+    try:
+        options = await read_options(page) if signals.get("dropdowns") else []
+        await page.keyboard.press("Escape")
+    except Exception:
+        options = []
+    names = ", ".join(o["name"] + ("(품절)" if o["sold"] else "") for o in options[:20])
+    return (f"판매상태 {signals.get('saleType')} · 구매버튼 {'켜짐' if signals.get('buyOn') else '꺼짐/없음'}"
+            f" [{signals.get('buyText', '')}] · 옵션 {names or '없음'}")
+
+
+# ── 로그인 ──────────────────────────────────────────────────────
+
+ID_FIELD = 'input[placeholder*="통합계정"], input[placeholder*="이메일"]'
+PASSWORD_FIELD = 'input[type="password"]'
+AUTO_LOGIN = 'input[name="autologin"]'
+LOGIN_ERROR = re.compile(r"일치하지\s*않|다시\s*확인|잘못\s*입력|로그인.*실패|존재하지\s*않|보안\s*문자|자동입력\s*방지")
+LOGIN_WAIT_MS = 15000
+
+
+async def login_state(page, default: str = "unknown") -> str:
+    """app_atk(로그인 토큰) 쿠키가 있으면 'in'. 페이지를 옮기지 않습니다."""
+    try:
+        cookies = await page.context.cookies("https://www.musinsa.com/")
+    except Exception:
+        return default
+    if any(c.get("name") == "app_atk" and c.get("value") for c in cookies):
+        return "in"
+    return "out" if default == "unknown" else default
+
+
+async def login(page, user_id: str, password: str, log=None) -> str:
+    """무신사 통합계정 로그인. 'in' / 'out'. 사이트가 실패 이유를 보여주면 Decline."""
+    from checkout import Decline
+
+    def note(msg: str) -> None:
+        if log:
+            log(f"무신사 로그인: {msg}")
+
+    await page.goto(LOGIN_URL, wait_until="domcontentloaded")
+    field = page.locator(ID_FIELD).first
+    try:
+        await field.wait_for(state="visible", timeout=LOAD_TIMEOUT_MS)
+    except Exception:
+        state = await login_state(page)
+        note(f"로그인 칸이 없습니다 (주소 {urlparse(page.url).hostname}) → 상태 {state}")
+        return state
+    await field.fill(user_id)
+    await page.locator(PASSWORD_FIELD).first.fill(password)
+    auto = page.locator(AUTO_LOGIN).first
+    try:
+        if await auto.count() and not await auto.is_checked():
+            await auto.check(force=True, timeout=2000)  # 창을 다시 켜도 로그인이 남도록
+    except Exception:
+        pass
+    try:
+        await page.get_by_role("button", name=re.compile(r"^\s*로그인\s*$")).first.click(timeout=8000)
+    except Exception:
+        await page.locator(PASSWORD_FIELD).first.press("Enter")
+    for _ in range(int(LOGIN_WAIT_MS / 500)):
+        await page.wait_for_timeout(500)
+        if await login_state(page) == "in":
+            note("로그인 완료")
+            return "in"
+        error = page.get_by_text(LOGIN_ERROR).first
+        try:
+            if await error.count() and await error.is_visible():
+                text = (await error.inner_text()).strip().replace("\n", " ")[:140]
+                note(f"사이트 메시지 → {text}")
+                raise Decline(f"무신사 로그인 거부: {text} — Account에서 아이디/비밀번호를 확인해 주세요")
+        except Decline:
+            raise
+        except Exception:
+            pass
+    return await login_state(page)
+
+
+# ── 결제 ────────────────────────────────────────────────────────
+
+async def choose_options(page, size: str, note) -> None:
+    """드롭다운(1~2단)에서 옵션을 고릅니다. 사이즈 칸: 'L' 또는 '색상/사이즈'."""
+    from checkout import Decline
+
+    count = await page.locator(DROPDOWN).count()
+    if not count:
+        return  # 옵션 없는 상품
+    names = option_names(size)
+    if not names:
+        raise Decline("옵션(사이즈)을 골라야 하는 상품입니다 — Task를 수정해 사이즈를 넣어 주세요")
+    if len(names) < count:
+        raise Decline(f"옵션이 {count}단계인 상품입니다 — 사이즈 칸에 '색상/사이즈'처럼 {count}개를 '/'로 나눠 넣어 주세요")
+    for index, name in enumerate(names[:count]):
+        options = await read_options(page, index)
+        position = next((i for i, o in enumerate(options) if o["name"] == name), None)
+        match = options[position] if position is not None else None
+        if match is None:
+            have = ", ".join(o["name"] for o in options)
+            raise Decline(f"옵션 '{name}'이(가) 없습니다 (있는 옵션: {have})")
+        if match["sold"]:
+            raise Decline(f"옵션 '{name}'은(는) 품절입니다")
+        # 목록에서 읽은 순서대로 누릅니다 (글자로 찾으면 'L'이 'XL'에 걸리거나 배송 안내 글자와 붙어 버림)
+        await page.locator(f"{OPTION_ITEM}:visible").nth(position).click(timeout=3000)
+        note(f"옵션 '{name}' 선택")
+        await page.wait_for_timeout(250)
+    chosen = " ".join(await page.locator('[class*="SelectedOption__Title"]').all_inner_texts())
+    if names[count - 1] not in chosen:
+        raise Decline(f"옵션을 골랐지만 선택 목록에 '{names[count - 1]}'이(가) 보이지 않습니다")
+
+
+async def start_checkout(page, task: dict | None = None, log=None):
+    """옵션 선택 → 구매하기 → 주문서에서 무신사페이 선택. 주문서 페이지를 돌려줍니다."""
+    from checkout import Decline
+
+    def note(msg: str) -> None:
+        if log:
+            log(f"무신사: {msg}")
+
+    await choose_options(page, (task or {}).get("size", ""), note)
+    buy = page.locator(f"{BUY_BUTTON}:visible").first
+    try:
+        await buy.click(timeout=8000)
+    except Exception:
+        raise Decline("'구매하기' 버튼을 누르지 못했습니다")
+    try:
+        await page.wait_for_url(re.compile(r"/order/order-form|member\.one\.musinsa\.com|/auth/login"),
+                                wait_until="commit", timeout=LOAD_TIMEOUT_MS)
+    except Exception:
+        raise Decline("구매하기를 눌렀지만 주문서로 넘어가지 않았습니다 (옵션·수량 확인 필요)")
+    if "/order/order-form" not in page.url:
+        raise Decline("무신사 로그인이 풀렸습니다 — Task를 다시 시작하면 다시 로그인합니다")
+    note("주문서 열림")
+
+    method = page.locator(MPAY_METHOD).first
+    try:
+        await method.wait_for(state="visible", timeout=LOAD_TIMEOUT_MS)
+    except Exception:
+        raise Decline("주문서에서 무신사페이 결제수단을 찾지 못했습니다")
+    if await method.get_attribute("aria-checked") != "true":
+        await method.click(timeout=5000)
+        await page.wait_for_timeout(300)
+    if await method.get_attribute("aria-checked") != "true":
+        raise Decline("무신사페이를 결제수단으로 고르지 못했습니다")
+    note("무신사페이 선택됨")
+    return page
+
+
+async def place_order(page):
+    """주문서의 '결제하기'를 눌러 무신사페이 비밀번호 팝업을 엽니다. 그 팝업 페이지를 돌려줍니다."""
+    from checkout import Decline
+
+    alerts = []
+
+    async def on_dialog(dialog):
+        alerts.append(dialog.message)
+        await dialog.accept()
+
+    page.on("dialog", on_dialog)
+    button = page.locator("button:visible").filter(has_text=PAY_NOW).last
+    try:
+        await button.wait_for(state="visible", timeout=LOAD_TIMEOUT_MS)
+    except Exception:
+        raise Decline("주문서에서 '결제하기' 버튼을 찾지 못했습니다")
+    try:
+        async with page.context.expect_page(timeout=POPUP_TIMEOUT_MS) as popup_info:
+            await button.click()
+        popup = await popup_info.value
+    except Exception:
+        reason = alerts[-1] if alerts else "무신사페이 결제창이 열리지 않았습니다"
+        raise Decline(f"결제하기 실패: {reason}")
+    for _ in range(int(POPUP_TIMEOUT_MS / 200)):  # about:blank → pay.musinsapayments.com 으로 바뀌길 기다림
+        if PAY_HOST in (urlparse(popup.url).hostname or ""):
+            break
+        await popup.wait_for_timeout(200)
+    try:
+        await popup.wait_for_load_state("domcontentloaded", timeout=LOAD_TIMEOUT_MS)
+    except Exception:
+        pass
+    return popup
+
+
+ORDER_DONE_PATH = re.compile(r"^/order/(order-)?(complete|completion|result|success|finish|done)", re.I)
+
+
+def order_done(url: str) -> str | None:
+    """주문 완료 화면이면 주문번호(모르면 빈 문자열), 아니면 None."""
+    parts = urlparse(url or "")
+    if parts.hostname not in HOSTS or not ORDER_DONE_PATH.match(parts.path or ""):
+        return None
+    query = parse_qs(parts.query)
+    for key in ("ordNo", "orderNo", "order_no", "ord_no", "oid"):
+        if query.get(key):
+            return query[key][0]
+    tail = [p for p in parts.path.split("/") if p]
+    return tail[-1] if tail and tail[-1].isdigit() else ""

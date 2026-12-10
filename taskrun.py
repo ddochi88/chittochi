@@ -100,9 +100,12 @@ class TaskRunner:
             self.stage("cart")
             pay_page = await self.checker.start_checkout(page, self.task, self.say)
             self.stage("order")
-            keypad = await self.payment.place_order(pay_page)
+            # 스토어가 자기 결제 방식(예: 무신사페이)을 가지면 그걸, 아니면 네이버페이 공통 흐름을 씁니다
+            place_order = getattr(self.checker, "place_order", None) or self.payment.place_order
+            keypad = await place_order(pay_page)
             self.stage("order", "키패드 입력 대기")
-            self.notify(f"🔐 {self.title}: 네이버페이 비밀번호 키패드가 떴습니다. 직접 입력해 주세요.")
+            pay_name = getattr(self.checker, "PAY_NAME", "네이버페이")
+            self.notify(f"🔐 {self.title}: {pay_name} 비밀번호 키패드가 떴습니다. 직접 입력해 주세요.")
             await self.reveal(keypad)
             result, detail = await self.payment.wait_result(keypad.context, self.checker.order_done)
             if result != "complete":
@@ -214,7 +217,10 @@ class TaskRunner:
             self.say(f"Searching: 응답 코드 {code}")
             return "unknown"
         try:
-            status = await self.checker.check(page)
+            if getattr(self.checker, "CHECK_TAKES_TASK", False):
+                status = await self.checker.check(page, self.task)  # 고른 사이즈의 재고까지 봄
+            else:
+                status = await self.checker.check(page)
         except Exception as error:
             self.say(f"Searching: 판별 오류 ({type(error).__name__}) {first_line(error)}")
             return "unknown"

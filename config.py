@@ -15,6 +15,9 @@ SITES = {
     "playshop": {"title": "PlayShop", "domain": "playshop.co.kr", "hosts": ("playshop.co.kr", "www.playshop.co.kr")},
     "tune": {"title": "Tune", "domain": "tune.kr", "hosts": ("tune.kr", "www.tune.kr")},
     "kasina": {"title": "Kasina", "domain": "kasina.co.kr", "hosts": ("www.kasina.co.kr", "kasina.co.kr")},
+    # 무신사는 2025-10부터 네이버페이를 받지 않아 무신사페이로 결제합니다. 상품번호(goodsNo)만 넣어도 됩니다.
+    "musinsa": {"title": "무신사", "domain": "musinsa.com", "hosts": ("www.musinsa.com", "musinsa.com"),
+                "payment": "무신사페이", "product_url": "https://www.musinsa.com/products/{}"},
 }
 SITE_HOSTS = {key: site["hosts"] for key, site in SITES.items()}
 SECRET_KEYS = ("monitor_webhook", "purchase_webhook", "extension_license", "npay_pin", "github_repo", "github_token")
@@ -93,6 +96,20 @@ def site_for(url: str) -> str | None:
     """주소가 어느 사이트 것인지 돌려줍니다. 모르는 주소면 None."""
     host = urlparse(url).hostname
     return next((key for key, hosts in SITE_HOSTS.items() if host in hosts), None)
+
+
+def payment_of(key: str) -> str:
+    """이 스토어의 결제수단 이름. 따로 없으면 네이버페이."""
+    return SITES.get(key, {}).get("payment", "네이버페이")
+
+
+def normalize_product(site_key: str, text: str) -> str:
+    """상품번호만 넣으면 그 스토어의 상품 주소로 바꿉니다. (예: 무신사 7328239)"""
+    text = (text or "").strip()
+    template = SITES.get(site_key, {}).get("product_url")
+    if template and text.isdigit():
+        return template.format(text)
+    return text
 
 
 def site_title(key: str) -> str:
