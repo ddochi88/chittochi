@@ -101,13 +101,21 @@ class TaskRunner:
             self.stage("cart")
             pay_page = await self.checker.start_checkout(page, self.task, self.say)
             self.stage("order")
-            # 스토어가 자기 결제 방식(예: 무신사페이)을 가지면 그걸, 아니면 네이버페이 공통 흐름을 씁니다
-            place_order = getattr(self.checker, "place_order", None) or self.payment.place_order
-            keypad = await place_order(pay_page)
-            self.stage("order", "키패드 입력 대기")
-            pay_name = getattr(self.checker, "PAY_NAME", "네이버페이")
-            self.notify(f"🔐 {self.title}: {pay_name} 비밀번호 키패드가 떴습니다. 직접 입력해 주세요.")
-            await self.reveal(keypad)
+            if getattr(self.checker, "MANUAL_PAY", False):
+                # 스토어 자체 결제 화면(예: KREAM)은 봇이 결제수단·결제하기를 누르지 않습니다.
+                # 주문/결제 화면까지 온 창을 보통 크기로 띄우고, 사용자가 직접 결제합니다.
+                keypad = pay_page
+                self.stage("order", "결제 직접 진행 대기")
+                self.notify(f"🛒 {self.title}: 결제 화면을 띄웠습니다. 결제수단을 고르고 '결제하기'를 직접 눌러 주세요.")
+                await (self.show or self.reveal)(pay_page)
+            else:
+                # 스토어가 자기 결제 방식(예: 무신사페이)을 가지면 그걸, 아니면 네이버페이 공통 흐름을 씁니다
+                place_order = getattr(self.checker, "place_order", None) or self.payment.place_order
+                keypad = await place_order(pay_page)
+                self.stage("order", "키패드 입력 대기")
+                pay_name = getattr(self.checker, "PAY_NAME", "네이버페이")
+                self.notify(f"🔐 {self.title}: {pay_name} 비밀번호 키패드가 떴습니다. 직접 입력해 주세요.")
+                await self.reveal(keypad)
             result, detail = await self.payment.wait_result(keypad.context, self.checker.order_done)
             if result != "complete":
                 raise Decline(detail)

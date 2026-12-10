@@ -26,7 +26,7 @@ def test_merge_updates_password_and_appends():
 def test_save_and_load_roundtrip_by_site(tmp_path):
     data = {"playshop": [{"id": "한글아이디", "password": "p:w"}], "othershop": [{"id": "b", "password": "1"}]}
     acc.save(tmp_path, data)
-    assert acc.load(tmp_path) == {**data, "tune": [], "kasina": [], "musinsa": []}
+    assert acc.load(tmp_path) == {**data, "tune": [], "kasina": [], "musinsa": [], "kream": []}
 
 
 def test_load_missing_gives_empty_list_per_site(tmp_path):

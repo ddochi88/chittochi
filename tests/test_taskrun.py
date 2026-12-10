@@ -270,3 +270,30 @@ async def test_store_with_own_payment_uses_it():
     assert len(site.placed) == 1
     assert site.seen_tasks[0]["size"] == "L"
     assert any("무신사페이" in text for text in runner.notifier.sent)
+
+
+class ManualPaySite(FakeSite):
+    """KREAM처럼 자체 결제 화면이라 봇이 결제를 누르지 않고 창만 띄우는 스토어"""
+    MANUAL_PAY = True
+    CHECK_TAKES_TASK = True
+
+    async def check(self, page, task=None):
+        return self.states.pop(0)
+
+
+async def test_manual_pay_store_shows_window_without_placing_order():
+    site = ManualPaySite(["sold_out", "in_stock"])
+    payment = FakePayment()
+    payment.place_order = None  # 결제 버튼을 누르는 흐름을 타면 오류가 나도록
+    task = {"id": "t", "site": "kream", "name": "장갑", "url": "https://kream.co.kr/products/1109909"}
+    runner, stages, waits, revealed, completed = make_runner(site, payment, task)
+    shown = []
+
+    async def show(page):
+        shown.append(page)
+
+    runner.show = show
+    assert await runner.run() == "complete"
+    assert len(shown) == 1 and revealed == []  # 키패드용이 아니라 보통 크기 창으로 띄움
+    assert any("결제하기" in text and "직접" in text for text in runner.notifier.sent)
+    assert completed == ["ORDER-1"]

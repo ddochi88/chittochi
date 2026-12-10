@@ -19,7 +19,7 @@ FAIL_TEXT = re.compile(
     r"결제(에|가)?\s*실패|승인(이)?\s*(거절|실패)|잔액이\s*부족|한도(를|가)?\s*초과|"
     r"비밀번호.{0,15}(초과|잠금|잠겼)"
 )
-SHOP_ORDER_PATH = re.compile(r"/(checkout|orders?|order_result|complete)", re.I)  # 쇼핑몰의 주문·결제 결과 페이지
+SHOP_ORDER_PATH = re.compile(r"/(checkout|orders?|order_result|complete|buy/)", re.I)  # 쇼핑몰의 주문·결제 결과 페이지
 OPEN_TIMEOUT_S = 20
 PLACE_TIMEOUT_MS = 30000
 KEYPAD_TIMEOUT_S = 30

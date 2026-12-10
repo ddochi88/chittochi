@@ -18,6 +18,9 @@ SITES = {
     # 무신사는 2025-10부터 네이버페이를 받지 않아 무신사페이로 결제합니다. 상품번호(goodsNo)만 넣어도 됩니다.
     "musinsa": {"title": "무신사", "domain": "musinsa.com", "hosts": ("www.musinsa.com", "musinsa.com"),
                 "payment": "무신사페이", "product_url": "https://www.musinsa.com/products/{}"},
+    # KREAM은 자체 결제 화면이라 봇은 주문/결제 화면까지 가고, 결제는 직접 누릅니다. 상품번호만 넣어도 됩니다.
+    "kream": {"title": "KREAM", "domain": "kream.co.kr", "hosts": ("kream.co.kr", "www.kream.co.kr"),
+              "payment": "KREAM 결제 (직접)", "product_url": "https://kream.co.kr/products/{}"},
 }
 SITE_HOSTS = {key: site["hosts"] for key, site in SITES.items()}
 SECRET_KEYS = ("monitor_webhook", "purchase_webhook", "extension_license", "npay_pin", "github_repo", "github_token")

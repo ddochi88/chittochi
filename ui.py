@@ -785,6 +785,8 @@ class App:
         link = unquote(product["url"]).replace("https://", "")
         if product.get("size"):
             link = f"[{product['size']}] {link}"
+        if product.get("max_price"):
+            link = f"[≤{int(product['max_price']):,}원] {link}"
         return (CHECKED if checked else UNCHECKED, cfg.site_title(site), link, proxy,
                 product.get("release_at") or "-", text, account, actions)
 
@@ -949,10 +951,18 @@ class App:
         store = field(inner, "스토어", lambda p: ttk.Combobox(p, values=titles, state="readonly", width=40),
                       tag=store_tag)
         url = placeholder(field(inner, "상품 입력", lambda p: ttk.Entry(p), required=True, top=16),
-                          "상품 URL (https://…) · 무신사는 상품번호만 넣어도 됩니다")
+                          "상품 URL (https://…) · 무신사·KREAM은 상품번호만 넣어도 됩니다")
         size = placeholder(field(inner, "사이즈", lambda p: ttk.Entry(p), top=16,
                                  hint="사이트에 보이는 글자 그대로 (예: 36, 270, M). 무신사에서 옵션이 2단계면 '색상/사이즈' (예: Black/L)"),
                            "사이즈가 없는 상품이면 비워 두세요")
+        # 희망가(최대 가격): KREAM처럼 가격이 바뀌는 스토어에서만 보입니다
+        price_box = tk.Frame(inner, bg=inner["bg"])
+        price_box.pack(fill="x")
+        price_inner = tk.Frame(price_box, bg=inner["bg"])
+        max_price = placeholder(field(price_inner, "희망가 (최대 가격, 선택)", lambda p: ttk.Entry(p), top=16,
+                                      hint="즉시 구매가가 이 금액 이하일 때만 삽니다. 비우면 매물이 뜨는 즉시 삽니다. "
+                                           "사이즈를 비우면 이 금액 안에서 가장 싼 사이즈를 고릅니다."),
+                                "예: 150000")
         name = placeholder(field(inner, "상품 이름", lambda p: ttk.Entry(p), top=16), "비우면 링크에서 자동으로 만듭니다")
         payment = field(inner, "결제수단", lambda p: ttk.Combobox(p, state="readonly"), top=16)
         release_holder = []  # 발매 예정 칸은 오른쪽에서 만들어지므로 나중에 넣습니다
@@ -969,6 +979,10 @@ class App:
                     stock_holder[0].pack(anchor="w", pady=(14, 0))
                 else:
                     stock_holder[0].pack_forget()
+            if getattr(self.site_module(keys[store.get()]), "PRICE_LIMIT", False):
+                price_inner.pack(fill="x")
+            else:
+                price_inner.pack_forget()
             payment.set(cfg.payment_of(keys[store.get()]))
             account_ids.clear()
             for a in self.accounts.get(keys[store.get()], []):
@@ -1027,6 +1041,7 @@ class App:
             store_changed(keep=product.get("account"))
             set_field(url, product["url"])
             set_field(size, product.get("size", ""))
+            set_field(max_price, str(product.get("max_price", "")))
             set_field(name, product["name"])
             group.set(product.get("group") or NO_GROUP)
             proxy.set(next((k for k, v in proxy_ids.items() if v and v == product.get("proxy")), LOCAL))
@@ -1068,6 +1083,12 @@ class App:
                 messagebox.showerror("확인", f"태스크 {wanted}개에 쓸 계정이 모자랍니다. (쓸 수 있는 계정 {len(pool)}개)\n"
                                            "계정 하나 = Task 하나라서, Account에서 계정을 더 추가해 주세요.", parent=win)
                 return
+            limit = field_value(max_price).replace(",", "").replace("원", "").strip()
+            if not getattr(self.site_module(site), "PRICE_LIMIT", False):
+                limit = ""
+            if limit and not limit.isdigit():
+                messagebox.showerror("확인", "희망가는 숫자로만 입력해 주세요. (예: 150000)", parent=win)
+                return
             try:
                 when = rel.parse_release(field_value(release))
             except ValueError:
@@ -1077,7 +1098,8 @@ class App:
                 product = editing[2] if editing else {"id": uuid.uuid4().hex[:8]}
                 product.update({"name": field_value(name) or guess_name(link), "url": link, "account": user_id})
                 for key, value in (("group", group.get() if group.get() != NO_GROUP else ""),
-                                   ("size", field_value(size)), ("proxy", proxy_ids.get(proxy.get()) or ""),
+                                   ("size", field_value(size)), ("max_price", int(limit) if limit else ""),
+                                   ("proxy", proxy_ids.get(proxy.get()) or ""),
                                    ("release_at", rel.format_release(when) if when else "")):
                     if value:
                         product[key] = value
