@@ -110,3 +110,11 @@ async def test_click_by_ai_never_presses_payment(ollama):
     page.items[1]["text"] = "구매하기"
     assert await ai.click_by_ai(page, "구매하기 버튼") is True
     assert page.clicked == ['[data-chittochi-ai="1"]']
+
+
+def test_cloud_models_refused(ollama):
+    ai.configure({"enabled": True, "url": ai.settings["url"], "model": "gpt-oss:120b-cloud"})
+    with pytest.raises(ValueError):
+        ai.chat("hi")
+    assert ollama.requests == []  # 유료 클라우드 모델로는 아예 보내지 않음
+    assert ai.is_cloud("gemma4:cloud") and not ai.is_cloud("qwen3:4b")

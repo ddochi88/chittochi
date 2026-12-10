@@ -49,8 +49,15 @@ def models(url: str | None = None, timeout: float = 5) -> list[str]:
         return [m["name"] for m in json.loads(response.read().decode("utf-8")).get("models", [])]
 
 
+def is_cloud(model: str) -> bool:
+    """Ollama의 유료 클라우드 모델(이름에 cloud가 붙음)인지. 치또치는 PC 안의 무료 모델만 씁니다."""
+    return "cloud" in (model or "").lower()
+
+
 def chat(prompt: str, system: str = "", as_json: bool = False, timeout: float = TIMEOUT_S) -> str:
     """한 번 묻고 답을 받습니다 (동기). 실패하면 예외."""
+    if is_cloud(settings["model"]):
+        raise ValueError(f"'{settings['model']}'은 유료 클라우드 모델입니다 — qwen3:4b 같은 PC용 모델을 쓰세요")
     messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
     body = {"model": settings["model"], "messages": messages, "stream": False, "think": False,
             "options": {"temperature": 0.1}}

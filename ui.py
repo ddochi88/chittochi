@@ -1576,8 +1576,13 @@ class App:
             except Exception as error:
                 text, color, names = f"Ollama에 연결하지 못했습니다 ({type(error).__name__}) — 설치·실행 여부를 확인해 주세요", C["bad"], []
             else:
+                names = [n for n in names if not ai.is_cloud(n)]  # 유료 클라우드 모델은 목록에서 뺌
                 installed = any(n == model or n.split(":")[0] == model for n in names)
-                text = (f"✓ 연결됨 · 모델 {model} 준비됨" if installed else
+                if ai.is_cloud(model):
+                    installed = False
+                text = (f"'{model}'은 유료 클라우드 모델이라 쓸 수 없어요 — 모델 칸을 qwen3:4b로 바꿔 주세요"
+                        if ai.is_cloud(model) else
+                        f"✓ 연결됨 · 모델 {model} 준비됨" if installed else
                         f"연결됨 · 모델 '{model}'이 없습니다 — 명령 프롬프트에서  ollama pull {model}")
                 color = C["ok"] if installed else C["warn"]
 

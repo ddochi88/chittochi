@@ -1,5 +1,8 @@
 # 치또치 변경 기록
 
+## 2.3.1
+- AI 연결: Ollama 유료 클라우드 모델(이름에 cloud)은 쓰지 않음 — 402 Payment Required 방지, 연결 테스트에서 안내
+
 ## 2.3.0
 - 무료 로컬 AI(Ollama) 연결 — Setting → AI 연결 (기본 꺼짐, Ollama가 없거나 꺼져 있으면 조용히 건너뜀)
   - ① Decline이 나면 AI가 원인·해결 방법을 요약해 디스코드로 보내고 Task 로그 끝에 붙임
