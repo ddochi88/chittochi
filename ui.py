@@ -84,8 +84,9 @@ STATS = (  # Show Stats 칸: (키, 캡션, 숫자 색)
 )
 NO_ACCOUNT = "계정 없음 — Account에서 먼저 추가하세요"
 NO_GROUP = "(그룹 없음)"
-ACTIONS_IDLE = "▶ 시작    ✎ 수정    ✕ 삭제"
-ACTIONS_RUNNING = "■ 정지    ✎ 수정    ✕ 삭제"
+ACTIONS_IDLE = "▶ 시작    ✎ 수정    ✕ 삭제    🌐 크롬"
+ACTIONS_RUNNING = "■ 정지    ✎ 수정    ✕ 삭제    🌐 크롬"
+ACTION_PARTS = ("▶ 시작    ", "✎ 수정    ", "✕ 삭제    ")  # 동작 칸에서 어디를 눌렀는지 계산할 때 씀
 NAV = (("tasks", "Tasks", "☰"), ("accounts", "Account", "◎"), ("proxies", "Proxy", "⇆"), ("settings", "Setting", "⚙"))
 WEBHOOKS = (
     ("monitor_webhook", "Task 알림 웹훅", "재고 발견 · 키패드 입력 요청 · Decline · 접속 제한/실패 경고를 받습니다. (필수)"),
@@ -246,6 +247,29 @@ def set_field(entry, value):
 
 def field_value(entry) -> str:
     return "" if getattr(entry, "showing", False) else entry.get().strip()
+
+
+def chrome_path() -> str | None:
+    """설치된 Chrome(평소 쓰는 크롬) 실행 파일 위치. 못 찾으면 None."""
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"), os.environ.get("LocalAppData")):
+        if base:
+            path = Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"
+            if path.exists():
+                return str(path)
+    return None
+
+
+def open_in_chrome(url: str) -> None:
+    """평소 쓰는 Chrome에 새 탭으로 엽니다. (치또치가 조작하는 창이 아님) Chrome이 없으면 기본 브라우저로."""
+    if not url:
+        return
+    chrome = chrome_path()
+    if chrome:
+        import subprocess
+
+        subprocess.Popen([chrome, url])
+    else:
+        webbrowser.open(url)
 
 
 def guess_name(url: str) -> str:
@@ -617,7 +641,7 @@ class App:
         tk.Frame(body, bg=C["line"], height=1).pack(fill="x")
         columns = (("check", "", 36), ("store", "스토어", 76), ("link", "상품 링크", 200), ("proxy", "프록시", 72),
                    ("release", "발매 예정", 112), ("status", "상태", 176), ("account", "계정", 92),
-                   ("action", "동작", 212))
+                   ("action", "동작", 290))
         box, tree = make_tree(body, columns, 12, self.theme)
         box.pack(fill="both", expand=True)
         for column, *_ in columns:
@@ -639,7 +663,7 @@ class App:
         tree.bind("<Double-1>", lambda e: self.open_link(tree.identify_row(e.y)))
         self.tree = tree
         self.empty = tk.Label(box, bg=C["bg"], fg=C["muted"], font=(FONT, 9))
-        label(body, "  더블클릭: 상품 링크 열기  ·  진행 기록은 Task가 끝나면 'Task 로그' 폴더에 저장됩니다", "faint").pack(
+        label(body, "  더블클릭·🌐 크롬: 평소 쓰는 크롬에서 상품 열기  ·  진행 기록은 Task가 끝나면 'Task 로그' 폴더에 저장됩니다", "faint").pack(
             side="bottom", anchor="w", padx=18, pady=8)
 
     def toggle_stats(self):
@@ -827,13 +851,18 @@ class App:
         if column == "#8":
             x = tree.bbox(task_id, "action")[0]
             offset = event.x - x - self.theme.px(10)  # 칸 안쪽 여백
-            first, second = (self.action_font.measure(part) for part in ("▶ 시작    ", "▶ 시작    ✎ 수정    "))
-            if offset < first - self.theme.px(6):
+            edges, total = [], 0
+            for part in ACTION_PARTS:  # 시작 | 수정 | 삭제 | 크롬 의 경계
+                total += self.action_font.measure(part)
+                edges.append(total - self.theme.px(6))
+            if offset < edges[0]:
                 self.toggle_task(task_id)
-            elif offset < second - self.theme.px(6):
+            elif offset < edges[1]:
                 self.open_task_dialog(task_id)
-            else:
+            elif offset < edges[2]:
                 self.delete_tasks([task_id])
+            else:
+                self.open_link(task_id)
             return "break"
         return None
 
@@ -846,7 +875,7 @@ class App:
 
     def open_link(self, task_id):
         if task_id:
-            webbrowser.open(self.task_of(task_id)[2]["url"])
+            open_in_chrome(self.task_of(task_id)[2]["url"])
 
     def delete_tasks(self, chosen=None):
         if chosen is None:
@@ -1622,7 +1651,10 @@ class App:
         dialog = Dialog(self, "재고 보기", "📦")
         inner = tk.Frame(dialog.body, bg=C["panel"])
         inner.pack(fill="both", expand=True, padx=20, pady=16)
-        label(inner, unquote(link).replace("https://", "")[:70], "muted").pack(anchor="w")
+        top = tk.Frame(inner, bg=C["panel"])
+        top.pack(fill="x")
+        label(top, unquote(link).replace("https://", "")[:70], "muted").pack(side="left")
+        ttk.Button(top, text="🌐  내 크롬으로 열기", command=lambda: open_in_chrome(link)).pack(side="right")
         box = tk.Frame(inner, bg=C["panel"])
         box.pack(fill="both", expand=True, pady=(10, 0))
         note = label(inner, "확인 중… (옵션이 많으면 몇 초 걸려요)", "muted")
