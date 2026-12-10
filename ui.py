@@ -12,7 +12,6 @@
 
 import queue
 import threading
-import time
 import tkinter as tk
 import uuid
 from tkinter import messagebox, ttk
@@ -24,6 +23,7 @@ from engine import Engine
 from logbook import LogBook
 from notify import Notifier
 from sound import fanfare, ring
+import servertime
 import sysinfo
 import ai
 
@@ -165,7 +165,7 @@ class App(TasksPage, AccountsPage, ProxiesPage, SettingsPage, HistoryWindow):
         item("running", dot=C["info"], sep=False)
         item("actionable", dot=C["orange"], sep=False)
         Tooltip(self.status["mem"], "봇 + 봇이 띄운 Chrome 창들이 쓰는 메모리")
-        Tooltip(self.status["sync"], "네이버 서버 시각과 이 PC 시각의 차이 (+면 PC가 느림)")
+        Tooltip(self.status["sync"], "시간 서버(안 되면 네이버)와 이 PC 시각의 차이 (+면 PC가 느림). 10분마다 다시 재서 발매 시각 계산·로그·시계에 적용합니다")
         Tooltip(self.status["actionable"], "결제창에 들어가 키패드 입력을 기다리는 Task")
         self.cpu = sysinfo.CpuMeter()
         self.clock_offset = None
@@ -173,22 +173,27 @@ class App(TasksPage, AccountsPage, ProxiesPage, SettingsPage, HistoryWindow):
 
     def tick(self):
         """1초마다 시계, 2초마다 CPU·메모리를 고칩니다."""
-        self.status["clock"].configure(text=time.strftime("%H:%M:%S"))
+        self.status["clock"].configure(text=f"{servertime.now():%H:%M:%S}")  # 서버 기준 시각
         if self.ticks % 2 == 0:
             cpu = self.cpu.percent()
             self.status["cpu"].configure(text=f"CPU {cpu}%" if cpu is not None else "CPU -")
             threading.Thread(target=lambda: self.emit("mem", sysinfo.bot_memory_mb()), daemon=True).start()
         self.ticks += 1
-        self.root.after(STATUS_MS, self.tick)
+        # 다음 초가 바뀌는 순간에 맞춰 다시 그립니다 (1초 간격으로 걸면 처리 시간만큼 조금씩 밀림)
+        wait = STATUS_MS - int(servertime.timestamp() * 1000) % STATUS_MS
+        self.root.after(max(wait, 20) + 5, self.tick)
 
     def sync_clock(self):
         """서버 시각과의 차이를 따로(백그라운드) 확인하고, 10분마다 다시 확인합니다."""
         self.status["sync"].configure(text="시각 확인 중…", fg=C["faint"])
-        threading.Thread(target=lambda: self.emit("clock", sysinfo.clock_offset_ms()), daemon=True).start()
+        threading.Thread(target=lambda: self.emit("clock", sysinfo.measure_offset_ms()), daemon=True).start()
         self.root.after(SYNC_MINUTES * 60 * 1000, self.sync_clock)
 
-    def set_clock_offset(self, offset):
+    def set_clock_offset(self, measured):
+        offset, source = measured if isinstance(measured, tuple) else (measured, "")
         self.clock_offset = offset
+        if servertime.set_offset_ms(offset):  # 발매 시각 계산·Task 로그·시계가 서버 시각을 따름
+            self.log(f"서버 시각 맞춤: PC보다 {offset:+d}ms ({source}) — 이 차이를 적용합니다")
         if offset is None:
             self.status["sync"].configure(text="동기화 실패", fg=C["bad"])
             self.status["sync_dot"].configure(fg=C["bad"])

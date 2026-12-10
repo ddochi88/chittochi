@@ -23,6 +23,8 @@ import history
 import config as cfg
 import proxies as px
 import release as rel
+import servertime
+import sysinfo
 from engine import Engine
 from logbook import LogBook
 from notify import Notifier, is_discord_webhook
@@ -65,7 +67,21 @@ class Backend:
         self.notifier = Notifier(log=self.log)
         self.engine = Engine(BASE, emit=self.emit, log=self.log)
         self.engine.notifier = self.notifier
+        self.clock_source = ""
         self.reload()
+        threading.Thread(target=self.sync_clock_loop, daemon=True).start()
+
+    def sync_clock_loop(self):
+        """10분마다 서버 시각과의 차이를 재서 적용합니다 (발매 시각 계산·Task 로그가 서버 시각을 따름)."""
+        import time as _time
+        while True:
+            offset, source = sysinfo.measure_offset_ms()
+            if servertime.set_offset_ms(offset):
+                self.clock_source = source
+                self.log(f"서버 시각 맞춤: PC보다 {offset:+d}ms ({source}) — 이 차이를 적용합니다")
+            else:
+                self.log("서버 시각을 재지 못했습니다 — PC 시각으로 계속합니다")
+            _time.sleep(10 * 60)
 
     def reload(self):
         """파일에서 설정·계정·웹훅을 읽어 엔진에 넣습니다."""
@@ -83,7 +99,7 @@ class Backend:
 
     # 엔진 스레드에서 불립니다
     def log(self, text: str):
-        line = f"[{datetime.now():%H:%M:%S}] {text}"
+        line = f"[{servertime.now():%H:%M:%S}] {text}"
         with self.lock:
             self.logs.appendleft(line)
         try:
@@ -169,10 +185,21 @@ st.set_page_config(page_title=f"{cfg.APP_NAME} {cfg.APP_VERSION}", page_icon="�
 app = backend()
 
 
+@st.fragment(run_every=timedelta(seconds=1))
+def sidebar_clock():
+    if servertime.synced():
+        st.metric("서버 시각", f"{servertime.now():%H:%M:%S}",
+                  delta=f"PC보다 {servertime.offset_ms():+d}ms · {app.clock_source}", delta_color="off")
+    else:
+        st.metric("PC 시각 (서버 시각 확인 중…)", f"{datetime.now():%H:%M:%S}")
+
+
 def sidebar():
     with st.sidebar:
         st.title(f"🛒 {cfg.APP_NAME}")
         st.caption(cfg.APP_VERSION)
+
+        sidebar_clock()
 
         st.subheader("알림 (디스코드 웹훅)")
         secrets = cfg.load_secrets(BASE)
@@ -277,7 +304,7 @@ def new_task_form():
     if not password and not saved:
         errors.append("패스워드를 넣어 주세요.")
     when = datetime.combine(day, clock) if use_time else None
-    if when and when < datetime.now() - rel.LATE:
+    if when and when < servertime.now() - rel.LATE:
         errors.append("구매 희망 시간이 이미 10분 넘게 지났습니다.")
     if len(app.all_tasks()) >= cfg.MAX_TASKS:
         errors.append(f"Task는 최대 {cfg.MAX_TASKS}개입니다. 쓰지 않는 Task를 먼저 삭제해 주세요.")

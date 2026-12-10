@@ -5,11 +5,15 @@ Windows가 아니면(테스트 환경 등) CPU·메모리는 None을 돌려줍�
 from __future__ import annotations
 
 import os
+import socket
+import struct
 import sys
 import time
 import urllib.request
 from email.utils import parsedate_to_datetime
 
+NTP_SERVERS = ("time.google.com", "time.windows.com", "kr.pool.ntp.org")  # 밀리초 단위 시간 서버 (UDP 123)
+NTP_EPOCH = 2208988800  # 1900-01-01 → 1970-01-01 (초)
 TIME_URL = "https://www.naver.com"  # 시각을 맞춰 볼 서버 (네이버는 프록시 없이 항상 접속)
 
 
@@ -132,3 +136,45 @@ def _date_header(url: str) -> str:
     request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(request, timeout=5) as response:
         return response.headers["Date"]
+
+
+def ntp_offset_ms(host: str, now=time.time, timeout: float = 2.0, connect=None) -> int | None:
+    """시간 서버(NTP)와의 차이 (서버 - PC, 밀리초). 왕복 시간을 빼서 밀리초 단위로 맞습니다. 실패하면 None.
+    connect: (host) → (send(bytes), recv() → bytes) 를 돌려주는 함수. 테스트에서 바꿔 끼웁니다."""
+    def udp(target):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(timeout)
+        sock.connect((target, 123))
+        return sock.send, lambda: sock.recv(512), sock.close
+
+    try:
+        send, recv, *close = (connect or udp)(host)
+        try:
+            packet = bytearray(48)
+            packet[0] = 0x23  # 버전 4, 클라이언트
+            t1 = now()
+            send(bytes(packet))
+            data = recv()
+            t4 = now()
+        finally:
+            if close:
+                close[0]()
+        if len(data) < 48 or (data[1] == 0):  # stratum 0 = 서버가 거절(kiss-o'-death)
+            return None
+        def stamp(offset):
+            seconds, fraction = struct.unpack("!II", data[offset:offset + 8])
+            return seconds - NTP_EPOCH + fraction / 2**32
+        t2, t3 = stamp(32), stamp(40)  # 서버가 받은 시각, 보낸 시각
+        return round(((t2 - t1) + (t3 - t4)) / 2 * 1000)
+    except Exception:
+        return None
+
+
+def measure_offset_ms(servers=NTP_SERVERS, ntp=ntp_offset_ms, http=None) -> tuple[int | None, str]:
+    """서버 시각 - PC 시각 (밀리초)과 잰 곳. 시간 서버(밀리초 정밀) → 안 되면 네이버 Date 머리글(초 단위)."""
+    for host in servers:
+        offset = ntp(host)
+        if offset is not None:
+            return offset, host
+    offset = (http or clock_offset_ms)()
+    return offset, ("naver.com" if offset is not None else "")

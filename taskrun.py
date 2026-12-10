@@ -9,12 +9,12 @@
 import asyncio
 import random
 import time
-from datetime import datetime
 
 import ai
 import checkout
 import config as cfg
 import release as rel
+import servertime
 from checkout import Decline
 from monitor import (BLOCK_ALERT, BLOCK_STOP, JITTER_SECONDS, PAGE_TIMEOUT_MS, RETRY_CODES, SLOW_DOWN_CODES,
                      STATE_NAMES, backoff_wait, block_wait, first_line)
@@ -36,7 +36,7 @@ MANUAL_LOGIN_STEP_S = 3
 class TaskRunner:
     def __init__(self, task: dict, site: dict, account: dict, *, open_page, reveal, checker, notifier,
                  on_stage, show=None, on_found=None, on_complete=None, on_keypad=None, payment=checkout,
-                 clock=datetime.now, sleep=asyncio.sleep):
+                 clock=servertime.now, sleep=asyncio.sleep):
         """task: 상품 정보(+site 키) / site: config의 사이트 설정 / account: {'id', 'password'}
         open_page(): 이 Task의 계정 창에서 새 탭을 여는 비동기 함수
         reveal(page): 창을 화면에 띄우는 비동기 함수 (키패드 입력용)
