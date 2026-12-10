@@ -70,3 +70,30 @@ def test_result_text_read_on_buy_pages():
     assert checkout.read_result("https://kream.co.kr/buy/1/payment", "결제에 실패했습니다", kream.order_done)[0] == "decline"
     # 상품 페이지의 글자는 판별에 쓰지 않음
     assert checkout.read_result("https://kream.co.kr/products/1", "결제가 완료되었습니다", kream.order_done) is None
+
+
+def test_single_line_buttons_only_count_inside_option_sheet():
+    page_buttons = [{"lines": ["공유"], "off": False, "sheet": False}, {"lines": ["FREE"], "off": False, "sheet": False}]
+    assert kream.read_options(page_buttons) == []  # 상품 페이지의 공유·관심 버튼 등은 옵션이 아님
+    sheet = [{"lines": ["FREE"], "off": False, "sheet": True}, {"lines": ["닫기"], "off": False, "sheet": True}]
+    assert kream.read_options(sheet) == [{"size": "FREE", "price": None}]
+
+
+def test_choose_brand_option_without_price():
+    # 브랜드 배송 상품(예: 1109909 장갑, FREE 하나): 가격 없는 옵션 창이면 이름으로 고름
+    assert kream.choose([{"size": "FREE", "price": None}], "", None) == ("found", {"size": "FREE", "price": None})
+    assert kream.choose([{"size": "FREE", "price": None}], "FREE", None)[0] == "found"
+    assert kream.choose([{"size": "S", "price": None}, {"size": "M", "price": None}], "", None)[0] == "missing"
+    assert kream.choose([{"size": "S", "price": None}, {"size": "M", "price": None}], "M", None)[1]["size"] == "M"
+    # 가격이 보이면 희망가 규칙(pick_option)을 따름 — 매물 없는 옵션은 고르지 않음(입찰로 가지 않게)
+    assert kream.choose([{"size": "260", "price": None, "bid": True}], "260", None)[0] == "wait"
+    assert kream.read_options([{"lines": ["270", "구매입찰"], "off": False}])[0]["bid"] is True
+
+
+def test_never_clicks_bid_or_final_pay():
+    for text in ("즉시 구매 계속", "구매 계속", "바로 구매", "구매하기", "즉시 구매"):
+        assert kream.NEXT_TEXT.match(text)
+    for text in ("구매 입찰 계속", "구매 입찰하기", "판매 입찰"):
+        assert not kream.NEXT_TEXT.match(text) or kream.BID_TEXT.search(text)
+    assert kream.BID_TEXT.search("구매 입찰 계속")
+    assert not kream.NEXT_TEXT.match("19,800원 결제하기") and kream.PAY_TEXT.search("결제하기")

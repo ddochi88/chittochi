@@ -30,8 +30,6 @@ MANUAL_PAY = True         # 주문/결제 화면에서 창을 띄우고 결제�
 BUY_TEXT = re.compile(r"^\s*구매하기\s*$")
 SOLD_TEXT = re.compile(r"일시\s*품절|품절|판매\s*종료|sold\s*out", re.I)
 INSTANT_TAB = re.compile(r"^\s*즉시\s*구매\s*$")
-INSTANT_GO = re.compile(r"즉시\s*구매\s*(계속|하기)")
-CONTINUE = re.compile(r"^\s*(구매\s*계속|계속|확인)\s*$")
 NO_ASK = re.compile(r"구매\s*입찰|판매\s*입찰\s*없음|-\s*$")
 PRICE = re.compile(r"(\d{1,3}(?:,\d{3})+|\d{4,})\s*원?")
 LOGIN_BUTTON = re.compile(r"^\s*로그인\s*$")
@@ -63,17 +61,24 @@ STATE_JS = r"""() => {
   return {availability, price, buy, sold};
 }"""
 
+SHEET_JS = r"""() => [...document.querySelectorAll('[role=dialog], [class*=sheet], [class*=modal], [class*=layer]')]
+  .some(el => el.offsetParent !== null && /옵션|사이즈|size/i.test(el.innerText || ''))"""
+
 # 사이즈 고르기 화면: 보이는 항목마다 첫 줄(사이즈)과 나머지(가격 또는 '구매입찰')를 읽습니다
 OPTIONS_JS = r"""() => {
+  // 옵션 창(바텀시트·모달)이 떠 있으면 그 안만 봅니다. 없으면(사이즈 고르기 화면) 페이지 전체.
+  const sheets = [...document.querySelectorAll('[role=dialog], [class*=sheet], [class*=modal], [class*=layer]')]
+    .filter(el => el.offsetParent !== null && (el.innerText || '').trim());
+  const root = sheets.length ? sheets[sheets.length - 1] : document;
   const seen = new Set(), out = [];
-  for (const el of document.querySelectorAll('button, li, a, [role=button]')) {
+  for (const el of root.querySelectorAll('button, li, a, [role=button], [role=radio], label')) {
     if (el.offsetParent === null) continue;
     const lines = (el.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
     if (lines.length < 1 || lines.length > 4) continue;
     const key = lines.join('|');
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({lines, off: !!el.disabled || el.getAttribute('aria-disabled') === 'true'});
+    out.push({lines, off: !!el.disabled || el.getAttribute('aria-disabled') === 'true', sheet: sheets.length > 0});
   }
   return out;
 }"""
@@ -123,9 +128,14 @@ def read_options(items: list) -> list[dict]:
             continue  # 첫 줄이 가격이거나 긴 안내문이면 사이즈 칸이 아님
         rest = " ".join(lines[1:])
         price = parse_price(rest)
-        if price is None and not NO_ASK.search(rest or "-"):
+        if price is None and not (NO_ASK.search(rest) if rest else item.get("sheet")):
+            continue  # 가격도 '구매입찰'도 없는 한 줄짜리는 옵션 창 안에서만 옵션으로 봄 (공유·관심 버튼 제외)
+        if size in ("구매하기", "판매하기", "판매", "공유", "관심", "닫기", "확인", "취소"):
             continue
-        options.append({"size": size, "price": price})
+        option = {"size": size, "price": price}
+        if price is None and rest:
+            option["bid"] = True  # '구매입찰'만 보임 = 즉시 구매할 매물 없음 (누르면 입찰로 감)
+        options.append(option)
     return options
 
 
@@ -196,7 +206,7 @@ async def check(page, task: dict | None = None) -> str:
     if options is None:
         return "in_stock"  # 로그인 전에는 가격을 못 봄 — 상품 전체 재고로 판단 (결제 단계에서 다시 확인)
     if not options:
-        return "unknown"
+        return state  # 사이즈 화면을 못 읽으면(브랜드 배송 상품 등) 상품 전체 재고로 판단
     verdict, detail = pick_option(options, task.get("size", ""), max_price(task))
     if verdict == "missing":
         raise Decline(detail)
@@ -276,36 +286,86 @@ async def click_if_present(page, pattern, timeout_ms: int = STEP_TIMEOUT_MS) -> 
         return False
 
 
+AGREE_JS = r"""() => {
+  // '확인했습니다/동의/이해' 같은 확인 체크만 켭니다. (창고보관·포인트 사용 같은 선택 항목은 건드리지 않음)
+  let ticked = 0;
+  for (const box of document.querySelectorAll('input[type=checkbox], [role=checkbox]')) {
+    if (box.offsetParent === null && !(box.labels && box.labels.length)) continue;
+    const on = box.checked === true || box.getAttribute('aria-checked') === 'true';
+    if (on) continue;
+    const holder = (box.labels && box.labels[0]) || box.closest('label, li, div');
+    const text = (holder && holder.innerText || '').slice(0, 200);
+    if (!/확인|동의|이해|숙지/.test(text) || /창고|보관|포인트|쿠폰|마케팅|광고/.test(text)) continue;
+    (box.labels && box.labels[0] || box).click();
+    ticked++;
+  }
+  return ticked;
+}"""
+
+
 async def tick_agreements(page) -> int:
-    """'구매하시기 전에 꼭 확인하세요' 같은 확인 체크를 모두 켭니다. 켠 개수를 돌려줍니다.
-    (주문/결제 화면의 최종 동의는 건드리지 않습니다 — 그 화면부터는 사용자가 직접)"""
-    boxes = page.locator("input[type=checkbox]:visible, [role=checkbox]:visible")
-    ticked = 0
-    for i in range(await boxes.count()):
-        box = boxes.nth(i)
+    """구매 전 확인 사항(확인·동의 체크)만 켭니다. 켠 개수를 돌려줍니다.
+    (주문/결제 화면에 도착하면 더 누르지 않습니다 — 그 화면부터는 사용자가 직접)"""
+    try:
+        return await page.evaluate(AGREE_JS)
+    except Exception:
+        return 0
+
+
+BID_TEXT = re.compile(r"입찰")                      # 구매 입찰·판매 입찰 — 절대 누르지 않음
+PAY_TEXT = re.compile(r"결제하기")                    # 최종 결제 — 사용자가 직접
+NEXT_TEXT = re.compile(r"^\s*(즉시\s*구매\s*(계속|하기)?|구매\s*계속|바로\s*구매|구매하기)\s*$")
+ORDER_TEXT = re.compile(r"결제\s*(수단|방법)|배송\s*주소|최종\s*주문\s*정보|주문\s*/\s*결제")
+MAX_STEPS = 6
+
+
+def choose(options: list[dict], size: str, limit: int | None):
+    """누를 옵션. 즉시 구매가가 보이면 가격으로(pick_option), 가격이 없는 옵션 창(브랜드 배송 상품)이면 이름으로.
+    ('found', 옵션) / ('wait'|'missing', 이유)"""
+    if any(o["price"] is not None or o.get("bid") for o in options):
+        return pick_option(options, size, limit)  # 시세가 보이는 화면: 매물 있는 옵션만 (입찰로 가지 않음)
+    size = (size or "").strip().replace(" ", "")
+    if size:
+        match = next((o for o in options if o["size"].replace(" ", "") == size), None)
+        if match:
+            return "found", match
+        return "missing", f"옵션 '{size}'가 없습니다 (있는 옵션: {', '.join(o['size'] for o in options)})"
+    if len(options) == 1:
+        return "found", options[0]
+    return "missing", "옵션이 여러 개인 상품입니다 — Task의 사이즈 칸에 옵션 이름을 넣어 주세요"
+
+
+async def visible_text(page) -> str:
+    try:
+        return await page.locator("body").inner_text(timeout=2000)
+    except Exception:
+        return ""
+
+
+async def click_next(page) -> str | None:
+    """다음 단계 버튼(즉시 구매 계속·구매 계속·바로 구매·구매하기) 하나를 누릅니다.
+    '입찰'이나 '결제하기'가 들어간 버튼은 누르지 않습니다. 누른 버튼 글자를 돌려줍니다."""
+    buttons = page.locator("button:visible, a:visible, [role=button]:visible")
+    for i in range(await buttons.count()):
+        button = buttons.nth(i)
         try:
-            checked = await box.is_checked()
+            text = " ".join((await button.inner_text(timeout=500)).split())
+            if not NEXT_TEXT.match(text) or BID_TEXT.search(text) or PAY_TEXT.search(text):
+                continue
+            if await button.is_disabled():
+                continue
+            await button.click(timeout=3000)
+            return text
         except Exception:
-            checked = (await box.get_attribute("aria-checked")) == "true"
-        if not checked:
-            try:
-                await box.click(timeout=2000)
-                ticked += 1
-            except Exception:
-                pass
-    return ticked
-
-
-def on_order_page(url: str) -> bool:
-    """주문/결제 화면처럼 보이는 주소인지 (추정)"""
-    path = urlparse(url or "").path
-    return bool(re.search(r"/(buy|order|checkout|payment)s?/.*(order|checkout|payment|confirm|review)", path, re.I))
+            continue
+    return None
 
 
 async def start_checkout(page, task: dict | None = None, log=None):
-    """사이즈 고르기 → 즉시 구매 → (확인 사항 체크) → 주문/결제 화면. 그 페이지를 돌려줍니다.
+    """상품 페이지에서 '구매하기' → 그 옵션만 선택 → 즉시 구매로 주문/결제 화면까지. 그 페이지를 돌려줍니다.
 
-    주문/결제 화면에 닿지 못해도, 진행된 곳까지의 페이지를 돌려줘 사용자가 이어서 하게 합니다.
+    사람이 누르는 순서 그대로 진행합니다. '구매 입찰'(입찰 글자가 든 버튼)은 절대 누르지 않고,
+    즉시 구매가가 없는(매물 없는) 옵션은 고르지 않습니다. 마지막 '결제하기'는 사용자가 직접 누릅니다.
     희망가를 넘는 가격이 보이면 Decline 합니다."""
     from checkout import Decline
 
@@ -315,54 +375,78 @@ async def start_checkout(page, task: dict | None = None, log=None):
 
     task = task or {}
     limit = max_price(task)
-    pid = product_id(task.get("url", "") or page.url)
-    if not pid:
-        raise Decline("KREAM 상품 주소에서 상품번호를 찾지 못했습니다 (https://kream.co.kr/products/번호)")
-    options = await read_select(page, pid, note)
-    if options is None:
-        raise Decline("KREAM 로그인이 풀렸습니다 — Task를 다시 시작하면 다시 로그인합니다")
-    if options:
-        verdict, detail = pick_option(options, task.get("size", ""), limit)
-        if verdict != "found":
-            raise Decline(f"구매 직전 확인: {detail}")
-        chosen = detail
-        note(f"사이즈 {chosen['size']} · 즉시 구매가 {chosen['price']:,}원 선택")
-        target = page.locator(CLICKABLE).filter(has_text=chosen["size"]).filter(
-            has_text=f"{chosen['price']:,}").first
-        if not await target.count():
-            target = page.locator(CLICKABLE).filter(has_text=chosen["size"]).first
-        try:
-            await target.click(timeout=5000)
-        except Exception:
-            raise Decline(f"사이즈 '{chosen['size']}'를 누르지 못했습니다")
-    else:
-        note("사이즈 목록을 읽지 못해 화면에 있는 그대로 진행합니다 (사이즈 하나짜리 상품일 수 있음)")
-
-    await page.wait_for_timeout(600)
-    # 구매 전 확인 사항(체크 후 '구매 계속')이 뜨는 경우
-    if await tick_agreements(page):
-        note("구매 전 확인 사항 체크")
-        await click_if_present(page, CONTINUE, 3000)
-        await page.wait_for_timeout(400)
-    # '즉시 구매' 탭(구매 입찰 / 즉시 구매)을 고르고, 가격을 한 번 더 확인
-    if await click_if_present(page, INSTANT_TAB, 3000):
-        await page.wait_for_timeout(300)
-    body = await page.locator("body").inner_text(timeout=3000)
-    instant = re.search(r"즉시\s*구매가\s*\n?\s*" + PRICE.pattern, body)
-    if instant and limit:
-        now = int(instant.group(1).replace(",", ""))
-        if now > limit:
-            raise Decline(f"즉시 구매가가 {now:,}원으로 올라 희망가 {limit:,}원을 넘었습니다")
-    if await click_if_present(page, INSTANT_GO, 5000):
-        note("즉시 구매 계속")
-        await page.wait_for_timeout(800)
-        if await tick_agreements(page):  # 일부 상품은 여기서 확인 사항이 뜸
-            await click_if_present(page, CONTINUE, 3000)
-    else:
-        note("'즉시 구매 계속' 버튼을 찾지 못했습니다 — 지금 화면에서 직접 이어서 진행해 주세요")
+    url = task.get("url", "")
+    if url and urlparse(page.url).path != urlparse(url).path:
+        await page.goto(url, wait_until="domcontentloaded", timeout=LOAD_TIMEOUT_MS)
+    buy = page.locator("button:visible").filter(has_text=BUY_TEXT).first
+    try:
+        await buy.wait_for(state="visible", timeout=LOAD_TIMEOUT_MS)
+        await buy.click(timeout=5000)
+    except Exception:
+        raise Decline("상품 페이지에서 '구매하기' 버튼을 누르지 못했습니다")
+    note("구매하기 누름")
+    product_path = urlparse(page.url).path
+    moved = False
+    for _ in range(int(LOAD_TIMEOUT_MS / 250)):  # 옵션 창이 뜨거나 구매 화면으로 넘어가길 기다림
+        await page.wait_for_timeout(250)
+        if urlparse(page.url).path != product_path or await page.evaluate(SHEET_JS):
+            moved = True
+            break
     if "/login" in urlparse(page.url).path:
         raise Decline("KREAM 로그인이 풀렸습니다 — Task를 다시 시작하면 다시 로그인합니다")
-    note(f"결제 화면 준비: {urlparse(page.url).path}")
+    if not moved:
+        raise Decline("'구매하기'를 눌렀지만 옵션 창이 열리지 않았습니다")
+
+    # 옵션(사이즈) 고르기: 열린 옵션 창이나 사이즈 고르기 화면 안에서만, 그 옵션 하나만 누릅니다
+    options = []
+    for _ in range(CHECK_TRIES):
+        in_sheet = await page.evaluate(SHEET_JS)
+        if in_sheet or urlparse(page.url).path.startswith("/buy"):
+            options = [o for o in read_options(await page.evaluate(OPTIONS_JS))
+                       if not BID_TEXT.search(o["size"]) and not BUY_TEXT.match(o["size"])]
+        if options:
+            break
+        await page.wait_for_timeout(CHECK_STEP_MS)
+    if options:
+        verdict, chosen = choose(options, task.get("size", ""), limit)
+        if verdict != "found":
+            raise Decline(f"구매 직전 확인: {chosen}")
+        price = f" · 즉시 구매가 {chosen['price']:,}원" if chosen["price"] else ""
+        target = page.locator(CLICKABLE).filter(has_text=chosen["size"])
+        if chosen["price"]:
+            target = target.filter(has_text=f"{chosen['price']:,}")
+        try:
+            await target.first.click(timeout=5000)
+        except Exception:
+            raise Decline(f"옵션 '{chosen['size']}'를 누르지 못했습니다")
+        note(f"옵션 {chosen['size']}{price} 선택")
+        await page.wait_for_timeout(500)
+    else:
+        note("고를 옵션 목록이 보이지 않아 다음 단계로 진행합니다 (옵션 하나짜리 상품일 수 있음)")
+
+    # 즉시 구매 → 주문/결제 화면까지 (입찰·결제하기는 누르지 않음)
+    for _ in range(MAX_STEPS):
+        if "/login" in urlparse(page.url).path:
+            raise Decline("KREAM 로그인이 풀렸습니다 — Task를 다시 시작하면 다시 로그인합니다")
+        body = await visible_text(page)
+        instant = re.search(r"즉시\s*구매가\s*\n?\s*" + PRICE.pattern, body)
+        if instant and limit:
+            now = int(instant.group(1).replace(",", ""))
+            if now > limit:
+                raise Decline(f"즉시 구매가가 {now:,}원으로 올라 희망가 {limit:,}원을 넘었습니다")
+        if ORDER_TEXT.search(body) and PAY_TEXT.search(body):
+            note(f"주문/결제 화면 도착: {urlparse(page.url).path}")
+            return page
+        if await click_if_present(page, INSTANT_TAB, 800):  # '구매 입찰 / 즉시 구매' 탭이면 즉시 구매 쪽
+            await page.wait_for_timeout(300)
+        if await tick_agreements(page):
+            note("구매 전 확인 사항 체크")
+        clicked = await click_next(page)
+        if not clicked:
+            break
+        note(f"'{clicked}' 누름")
+        await page.wait_for_timeout(800)
+    note(f"주문/결제 화면을 확인하지 못했습니다 — 지금 화면({urlparse(page.url).path})에서 직접 이어서 진행해 주세요")
     return page
 
 
