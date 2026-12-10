@@ -8,6 +8,7 @@
 """
 
 import asyncio
+import importlib
 import copy
 import os
 import queue
@@ -926,6 +927,7 @@ class App:
         name = placeholder(field(inner, "상품 이름", lambda p: ttk.Entry(p), top=16), "비우면 링크에서 자동으로 만듭니다")
         payment = field(inner, "결제수단", lambda p: ttk.Combobox(p, state="readonly"), top=16)
         release_holder = []  # 발매 예정 칸은 오른쪽에서 만들어지므로 나중에 넣습니다
+        stock_holder = []  # 재고 보기 버튼 (스토어에 따라 보이고 숨김)
         account = field(inner, "계정", lambda p: ttk.Combobox(p, state="readonly"), required=True, top=16,
                         hint="계정 하나 = Chrome 창 하나 = Task 하나. 이 계정 창에서 로그인부터 결제까지 진행합니다.")
         account_ids = {}  # 목록에 보이는 글자 → 아이디
@@ -933,6 +935,11 @@ class App:
         def store_changed(_e=None, keep=None):
             store_tag[0].configure(text=cfg.SITES[keys[store.get()]]["domain"])
             payment.configure(values=[cfg.payment_of(keys[store.get()])])
+            if stock_holder:  # 재고 보기는 지원하는 스토어(무신사)에서만 보입니다
+                if hasattr(self.site_module(keys[store.get()]), "stock_counts"):
+                    stock_holder[0].pack(anchor="w", pady=(14, 0))
+                else:
+                    stock_holder[0].pack_forget()
             payment.set(cfg.payment_of(keys[store.get()]))
             account_ids.clear()
             for a in self.accounts.get(keys[store.get()], []):
@@ -959,6 +966,9 @@ class App:
                                     hint="비워두면 시작하자마자 감시합니다. 지정하면 그 시각(분 단위)에 바로 확인합니다."),
                               "2026-12-01 10:00")
         release_holder.append(release)
+        stock_button = ttk.Button(inner, text="📦  재고 보기 (옵션별 남은 개수)",
+                                  command=lambda: self.show_stock(win, keys[store.get()], url, size))
+        stock_holder.append(stock_button)
         if ai.on("extract"):
             ttk.Button(inner, text="✦  AI로 이름·발매 시각·사이즈 채우기",
                        command=lambda: self.ai_fill(win, url, size, name, release_holder[0])).pack(
@@ -1593,6 +1603,68 @@ class App:
             self.emit("call", show)
 
         threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def site_module(site):
+        try:
+            return importlib.import_module(f"sites.{site}")
+        except Exception:
+            return None
+
+    def show_stock(self, parent_win, site, url_entry, size_entry=None):
+        """'재고 보기': 상품의 옵션별 남은 개수를 한 번 확인해 보여 줍니다. (감시에는 쓰지 않음)
+        옵션 줄의 '이 옵션으로'를 누르면 Task 창의 사이즈 칸에 그 옵션(예: 그레이/XL)을 넣습니다."""
+        module = self.site_module(site)
+        link = cfg.normalize_product(site, field_value(url_entry))
+        if not link:
+            messagebox.showinfo("재고", "상품 링크나 상품번호를 먼저 넣어 주세요.", parent=parent_win)
+            return
+        dialog = Dialog(self, "재고 보기", "📦")
+        inner = tk.Frame(dialog.body, bg=C["panel"])
+        inner.pack(fill="both", expand=True, padx=20, pady=16)
+        label(inner, unquote(link).replace("https://", "")[:70], "muted").pack(anchor="w")
+        box = tk.Frame(inner, bg=C["panel"])
+        box.pack(fill="both", expand=True, pady=(10, 0))
+        note = label(inner, "확인 중… (옵션이 많으면 몇 초 걸려요)", "muted")
+        note.pack(anchor="w", pady=(10, 0))
+        ttk.Button(inner, text="닫기", command=dialog.win.destroy).pack(anchor="e", pady=(12, 0))
+
+        def work():
+            try:
+                rows, error = module.stock_counts(link), None
+            except Exception as exc:
+                rows, error = [], f"확인하지 못했습니다 ({type(exc).__name__}: {str(exc)[:80]})"
+
+            def show():
+                if not dialog.win.winfo_exists():
+                    return
+                if error:
+                    note.configure(text=error, fg=C["bad"])
+                    return
+                for row in rows:
+                    line = tk.Frame(box, bg=C["panel"])
+                    line.pack(fill="x", pady=2)
+                    label(line, row["name"], "body", width=22).pack(side="left")
+                    count = f"{row['count']}+" if row["capped"] else str(row["count"])
+                    color = C["bad"] if row["count"] == 0 else C["warn"] if row["count"] < 5 else C["ok"]
+                    label(line, "품절" if row["count"] == 0 else f"{count}개", "body", fg=color,
+                          font=(MONO, 10, "bold"), width=8).pack(side="left")
+                    if size_entry is not None:
+                        def choose(name=row["name"]):
+                            size_entry.delete(0, "end")
+                            set_field(size_entry, name)
+                            dialog.win.destroy()
+                            parent_win.lift()
+                            size_entry.focus_set()
+                        ttk.Button(line, text="이 옵션으로", command=choose).pack(side="right")
+                total = sum(r["count"] for r in rows)
+                note.configure(text=f"옵션 {len(rows)}개 · 합계 {total}개 · {time.strftime('%H:%M:%S')} 기준"
+                                    + (" · '이 옵션으로'를 누르면 사이즈 칸에 들어갑니다" if size_entry is not None else ""),
+                               fg=C["muted"])
+            self.emit("call", show)
+
+        threading.Thread(target=work, daemon=True).start()
+        dialog.present()
 
     def ai_fill(self, parent_win, url_entry, size_entry, name_entry, release_entry):
         """New Task 창의 'AI로 채우기': 붙여넣은 공지 글(없으면 상품 페이지)에서 정보를 뽑아 칸을 채웁니다."""

@@ -45,3 +45,39 @@ def test_goods_number_becomes_url_and_payment():
 def test_two_level_names():
     assert musinsa.option_names("그레이/XL") == ["그레이", "XL"]
     assert "있는 옵션: M, L(품절)" in musinsa.missing("XL", [{"name": "M", "sold": False}, {"name": "L", "sold": True}])
+
+
+def test_count_stock_finds_exact_number():
+    calls = []
+
+    def is_out(item, quantity, center):
+        calls.append((quantity, center))
+        stock = {1: 0, 2: 37}[center]  # 1번 센터엔 없고 2번 센터에 37개
+        return quantity > stock
+
+    assert musinsa.count_stock(is_out, 1) == (37, False)
+    assert len(calls) < 15  # 하나씩 세지 않고 반씩 좁힘
+
+
+def test_count_stock_cap_and_sold_out():
+    assert musinsa.count_stock(lambda i, q, c: q > 10 ** 6, 1) == (musinsa.STOCK_CAP, True)
+    assert musinsa.count_stock(lambda i, q, c: True, 1) == (0, False)
+
+
+def test_stock_counts_uses_option_names():
+    stock = {11: 3, 12: 0}
+
+    def fetch(url, body=None):
+        if body is None:
+            return {"data": {"optionItems": [
+                {"no": 11, "goodsNo": 7069848, "activated": True, "isDeleted": False,
+                 "optionValues": [{"name": "그레이"}, {"name": "XL"}]},
+                {"no": 12, "goodsNo": 7069848, "activated": True, "isDeleted": False,
+                 "optionValues": [{"name": "블랙"}, {"name": "M"}]},
+                {"no": 13, "goodsNo": 999, "optionValues": [{"name": "다른상품"}]},
+            ]}}
+        return {"data": {"isOutOfStock": body["quantity"] > stock[body["optionItemNo"]]}}
+
+    rows = musinsa.stock_counts("https://www.musinsa.com/products/7069848", fetch)
+    assert rows == [{"name": "그레이/XL", "count": 3, "capped": False}, {"name": "블랙/M", "count": 0, "capped": False}]
+    assert musinsa.goods_number("7069848") == "7069848"

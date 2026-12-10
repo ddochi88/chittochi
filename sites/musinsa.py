@@ -402,3 +402,76 @@ def order_done(url: str) -> str | None:
             return query[key][0]
     tail = [p for p in parts.path.split("/") if p]
     return tail[-1] if tail and tail[-1].isdigit() else ""
+
+
+# ── 재고 수량 보기 (수동) ───────────────────────────────────────
+# 사용자가 New/Edit Task 창에서 '재고 보기'를 누를 때만 한 번 확인합니다. (감시에는 쓰지 않음)
+# 옵션 목록 API로 옵션 번호를 얻고, '이 수량을 살 수 있나' API에 수량을 바꿔 가며 물어 남은 개수를 찾습니다.
+STOCK_API = "https://goods-detail.musinsa.com/api2/goods/{}/options"
+CENTERS = (1, 2, 3)  # 출고 센터 — 앞 센터에 없으면 다음 센터를 봄
+STOCK_CAP = 9999  # 이보다 많으면 '9999+'로 표시 (요청을 무한히 보내지 않게)
+
+
+def _http_json(url: str, body: dict | None = None, timeout: float = 10) -> dict:
+    import json
+    import urllib.request
+
+    headers = {"Accept": "application/json", "Referer": "https://www.musinsa.com/", "User-Agent": "Mozilla/5.0"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json;charset=UTF-8"
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST" if body is not None else "GET")
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def goods_number(url_or_no: str) -> str:
+    text = (url_or_no or "").strip()
+    if text.isdigit():
+        return text
+    match = re.search(r"/products/(\d+)", text)
+    if not match:
+        raise ValueError("무신사 상품 주소나 상품번호를 넣어 주세요")
+    return match.group(1)
+
+
+def count_stock(is_out, item_no: int) -> tuple[int, bool]:
+    """is_out(옵션번호, 수량, 센터) → 품절이면 True. (남은 개수, 상한에 걸렸는지)"""
+    for center in CENTERS:
+        if is_out(item_no, 1, center):
+            continue
+        high = 50
+        while not is_out(item_no, high, center):  # 살 수 없는 수량을 찾을 때까지 2배씩
+            if high >= STOCK_CAP:
+                return STOCK_CAP, True
+            high = min(high * 2, STOCK_CAP)
+        low = 1  # low는 살 수 있음, high는 못 삼 → 가운데를 반씩 좁힘
+        while high - low > 1:
+            middle = (low + high) // 2
+            if is_out(item_no, middle, center):
+                high = middle
+            else:
+                low = middle
+        return low, False
+    return 0, False
+
+
+def stock_counts(url_or_no: str, fetch=_http_json) -> list[dict]:
+    """옵션별 남은 개수: [{'name': '그레이/XL', 'count': 12, 'capped': False}, ...] (동기, 수 초 걸림)"""
+    goods = goods_number(url_or_no)
+    data = fetch(STOCK_API.format(goods))["data"]
+    items = [i for i in data.get("optionItems", [])
+             if str(i.get("goodsNo")) == goods and i.get("activated", True) and not i.get("isDeleted")]
+
+    def is_out(item_no, quantity, center):
+        answer = fetch(f"{STOCK_API.format(goods)}/check-available-stock",
+                       {"fulfillmentCenterId": center, "optionItemNo": item_no, "quantity": quantity})
+        return bool(answer["data"]["isOutOfStock"])
+
+    result = []
+    for item in items:
+        names = [v.get("name", "") for v in item.get("optionValues", [])] or [item.get("managedCode", "")]
+        count, capped = count_stock(is_out, item["no"])
+        result.append({"name": "/".join(n for n in names if n), "count": count, "capped": capped})
+    return result
