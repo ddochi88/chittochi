@@ -21,6 +21,10 @@ SITES = {
     # KREAM은 자체 결제 화면이라 봇은 주문/결제 화면까지 가고, 결제는 직접 누릅니다. 상품번호만 넣어도 됩니다.
     "kream": {"title": "KREAM", "domain": "kream.co.kr", "hosts": ("kream.co.kr", "www.kream.co.kr"),
               "payment": "KREAM 결제 (직접)", "product_url": "https://kream.co.kr/products/{}"},
+    # CJ온스타일: item.cjonstyle.com 링크는 display.cjonstyle.com 으로 넘어갑니다. 상품번호만 넣어도 됩니다.
+    "cjonstyle": {"title": "CJ온스타일", "domain": "cjonstyle.com",
+                  "hosts": ("item.cjonstyle.com", "display.cjonstyle.com", "www.cjonstyle.com", "cjonstyle.com"),
+                  "payment": "CJ온스타일 결제", "product_url": "https://display.cjonstyle.com/p/item/{}"},
 }
 SITE_HOSTS = {key: site["hosts"] for key, site in SITES.items()}
 SECRET_KEYS = ("monitor_webhook", "purchase_webhook", "extension_license", "npay_pin", "github_repo", "github_token")
