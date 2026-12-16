@@ -773,6 +773,10 @@ class Engine:
 
     async def start_task(self, task: dict, site: dict, proxy: dict | None = None):
         """Task 하나를 시작합니다. task: 상품 정보 + 'site' 키 / proxy: 이 Task의 프록시 (없으면 local)"""
+        if getattr(self.module(task["site"]), "MY_CHROME_ONLY", False) and not task.get("my_chrome"):
+            # 로그인에 보안문자가 있는 스토어(CJ온스타일)는 한 번 로그인해 둔 '내 크롬'에서만 돌립니다
+            task = {**task, "my_chrome": True}
+            self.log(f"[{cfg.site_title(task['site'])}] 로그인 보안문자 때문에 '내 크롬'에서 실행합니다")
         task_id, key = task["id"], (task["site"], task.get("account", ""))
         if task.get("my_chrome"):  # 내 크롬은 창(로그인)이 하나라 같은 스토어 Task는 한 번에 하나만
             key = (task["site"], "@my_chrome")

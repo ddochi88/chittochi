@@ -44,4 +44,4 @@ def test_pages():
     assert cj.order_done("https://display.cjonstyle.com/p/item/1") is None
     assert cj.order_done("https://order.cjonstyle.com/p/order/complete?ordNo=20261216123") == "20261216123"
     assert cj.order_done("https://evil.example.com/order/complete") is None
-    assert cj.MANUAL_PAY
+    assert cj.MANUAL_PAY and cj.MY_CHROME_ONLY

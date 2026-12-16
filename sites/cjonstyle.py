@@ -13,6 +13,9 @@
 - 로그인: base.cjonstyle.com/p/page/account/login?returnUrl=… 에서 #id_input / #password_input → #loginSubmit
   로그인 전에는 위쪽에 a._loginBtn '로그인'이 있습니다.
 
+로그인 화면에는 구글 reCAPTCHA가 있습니다. 봇은 이를 풀지 않으므로 Task는 항상 '내 크롬'에서 돌고(MY_CHROME_ONLY),
+'내 크롬 열기'로 한 번 직접 로그인해 두면 됩니다. (카카오·네이버 로그인도 됨)
+
 주문서(로그인 후 화면)는 아직 직접 보지 못했습니다. 그래서 지금은 KREAM처럼 봇이 주문서까지 가서
 창을 띄우고, 결제수단 선택·'결제하기'·비밀번호는 직접 합니다. (MANUAL_PAY)
 주문서 구조를 확인하면 결제 비밀번호 창 직전까지 자동으로 가도록 place_order를 붙일 예정입니다.
@@ -29,6 +32,9 @@ PRODUCT_URL = "https://display.cjonstyle.com/p/item/{}"
 CHECK_TAKES_TASK = True  # check(page, task) — 옵션(사이즈)까지 봅니다
 PAY_NAME = "CJ온스타일 결제"
 MANUAL_PAY = True  # 주문서에서 창을 띄우고 결제는 사용자가 직접 (주문서 구조 확인 전까지)
+# 로그인 화면에 구글 reCAPTCHA('로봇이 아닙니다')가 붙어 있어, 봇 계정 창에서는 로그인이 막힙니다.
+# 그래서 항상 '내 크롬'(한 번 직접 로그인해 두면 유지)에서 돌립니다. 보안문자는 풀지 않습니다.
+MY_CHROME_ONLY = True
 
 LOAD_TIMEOUT_MS = 15000
 CHECK_TRIES = 20
@@ -130,6 +136,7 @@ ID_FIELD = "#id_input"
 PASSWORD_FIELD = "#password_input"
 LOGIN_BUTTON = "#loginSubmit"
 LOGIN_WAIT_MS = 15000
+CAPTCHA = "#captchaArea:visible, .g-recaptcha:visible, iframe[src*='recaptcha']:visible"
 
 
 def on_login_page(url: str) -> bool:
@@ -155,6 +162,10 @@ async def login(page, user_id: str, password: str, log=None) -> str:
         await field.wait_for(state="visible", timeout=8000)
     except Exception:
         return await login_state(page, default="in")  # 로그인 칸이 없음 = 이미 로그인됨
+    if await page.locator(CAPTCHA).count():
+        if log:
+            log("CJ온스타일: 로그인 화면에 보안문자(reCAPTCHA)가 있어 창에서 직접 로그인해 주세요")
+        return "out"  # 보안문자는 풀지 않습니다 — 창을 띄워 직접 로그인
     await field.fill(user_id)
     await page.locator(PASSWORD_FIELD).first.fill(password)
     try:
